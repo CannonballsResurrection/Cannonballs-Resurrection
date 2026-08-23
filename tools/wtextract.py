@@ -121,7 +121,7 @@ class WTDecoder(object):
                 verbosity=-1)
 
                 file_list = os.listdir(tmpoutdir.name)
-                if len(file_list) is 0:
+                if len(file_list) == 0:
                     raise WTFormatException(
                         "Extracted cab file contains no files!")
                 if len(file_list) > 1:

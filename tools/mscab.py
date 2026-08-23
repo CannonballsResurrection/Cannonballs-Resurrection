@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """mscab - dependency-free Microsoft Cabinet (MSCF) extraction.
 
-Every WildTangent WLD3 payload observed so far is a single-file MSZIP
-cabinet, and MSZIP is just raw DEFLATE, so the standard library's zlib is
-enough. This replaces the external patool + cabextract dependency that
-pywttools/wtextract.py reaches for; container.py patches this in.
+Cannonballs' WLD3 payloads are single-file MSZIP cabinets, and MSZIP is
+just raw DEFLATE, so the standard library's zlib is enough. Other
+WildTangent titles use LZX cabinets (Polar Golfer, issue #1); those are
+handled by the pure-Python decoder in lzx.py. Together they replace the
+external patool + cabextract dependency that pywttools/wtextract.py
+reaches for; container.py patches this in.
 
 That old path was broken on any machine without file(1) on PATH, regardless
 of which extractor was installed: wtextract writes the cabinet to a
@@ -101,7 +103,9 @@ def _parse(data):
         coff_start, n_blocks, comp = struct.unpack_from('<IHH', data, off)
         off += 8 + cb_folder_reserve
         folders.append({'off': coff_start, 'blocks': n_blocks,
-                        'comp': comp & 0x0f})
+                        'comp': comp & 0x0f,
+                        # LZX keeps its window size in bits 8-12
+                        'lzx_window': (comp >> 8) & 0x1f})
 
     files = []
     off = coff_files
@@ -131,13 +135,33 @@ def _blocks(data, folder, cb_data_reserve):
         off = start + cb_data
 
 
+def _inflate_lzx_folder(data, folder, cb_data_reserve):
+    """LZX folders decode as ONE continuous stream, not block by block:
+    the encoder's window and huffman state span CFDATA boundaries, so hand
+    lzx.py the concatenated compressed payloads and the total size."""
+    try:
+        import lzx
+    except ImportError:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import lzx
+    blocks = list(_blocks(data, folder, cb_data_reserve))
+    packed = b''.join(bytes(blk) for blk, _ in blocks)
+    out_len = sum(cb_uncomp for _, cb_uncomp in blocks)
+    try:
+        return lzx.decompress(packed, folder['lzx_window'], out_len)
+    except lzx.LzxError as e:
+        raise CabError('LZX folder failed to decompress: %s' % e) from e
+
+
 def _inflate_folder(data, folder, cb_data_reserve):
     """Concatenated uncompressed stream of one CFFOLDER."""
     comp = folder['comp']
+    if comp == COMP_LZX:
+        return _inflate_lzx_folder(data, folder, cb_data_reserve)
     if comp not in (COMP_NONE, COMP_MSZIP):
         raise CabError(
-            '%s-compressed cabinet: only store and MSZIP are supported. '
-            'Please open an issue and attach the file.'
+            '%s-compressed cabinet: only store, MSZIP and LZX are '
+            'supported. Please open an issue and attach the file.'
             % _COMP_NAMES.get(comp, 'type %d' % comp))
     out = bytearray()
     for i, (blk, cb_uncomp) in enumerate(_blocks(data, folder,
@@ -206,7 +230,7 @@ def main():
         out_dir = sys.argv[sys.argv.index('-o') + 1]
         args = [a for a in args if a != out_dir]
     if not args:
-        sys.stderr.write(__doc__.split('Usage:')[1])
+        sys.stderr.write((__doc__ or '').split('Usage:')[-1])
         return 2
     for p in args:
         with open(p, 'rb') as fh:
