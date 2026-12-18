@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>$GODOT_PROJECT_NAME</title>
+		<!--
+			Link preview (OURS) for the hosted copy on GitHub Pages. These tags stay
+			at the top of the file: a chat app reads only the first part of a page,
+			and this file is 39 MB. preview.jpg is the --uitest menu frame of the web
+			build, scaled to 840x630 and centered on black (pages/preview.jpg, web/README.md).
+		-->
+		<meta name="description" content="WildTangent's 2002 multiplayer artillery game, rebuilt from its original code and art. Plays in the browser, no install.">
+		<meta property="og:type" content="website">
+		<meta property="og:site_name" content="Cannonballs! Resurrection">
+		<meta property="og:title" content="Cannonballs!">
+		<meta property="og:description" content="WildTangent's 2002 multiplayer artillery game, rebuilt from its original code and art. Plays in the browser, no install.">
+		<meta property="og:url" content="https://cannonballsresurrection.github.io/Cannonballs-Resurrection/">
+		<meta property="og:image" content="https://cannonballsresurrection.github.io/Cannonballs-Resurrection/preview.jpg">
+		<meta property="og:image:width" content="1200">
+		<meta property="og:image:height" content="630">
+		<meta property="og:image:alt" content="The Cannonballs! title screen">
+		<meta name="twitter:card" content="summary_large_image">
+		<meta name="theme-color" content="#000000">
+		<!--
+			Cannonballs! host page for the Web export (windows/web/README.md).
+
+			The 2002 game ran as an applet inside a host web page and called that
+			page's JavaScript (Main.java:438 `JSObject.getWindow`, then
+			`HostPage.call("launchHelpPage", ...)` at Main.java:253 and
+			`HostPage.call("destroy", null)` at Main.java:361). That page is lost.
+			This file is the host page again. It keeps the original function
+			names. Every function body here is OURS (an interpolation), and each
+			one says so where it is defined.
+
+			Godot fills the $GODOT_* placeholders at export. tools/inline_web.py
+			then folds the export folder into one self-contained .html and defines
+			`CannonballsEmbedded` (the embedded-file table this page reads).
+		-->
+		<!--
+			The exported page contains Godot Engine (https://godotengine.org),
+			under the MIT license that follows. The engine has third-party parts
+			with their own notices: see COPYRIGHT.txt in the Godot source
+			(https://github.com/godotengine/godot/blob/master/COPYRIGHT.txt).
+
+			Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md).
+			Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
+
+			Permission is hereby granted, free of charge, to any person obtaining a copy
+			of this software and associated documentation files (the "Software"), to deal
+			in the Software without restriction, including without limitation the rights
+			to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+			copies of the Software, and to permit persons to whom the Software is
+			furnished to do so, subject to the following conditions:
+
+			The above copyright notice and this permission notice shall be included in all
+			copies or substantial portions of the Software.
+
+			THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+			IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+			FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+			AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+			LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+			OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+			SOFTWARE.
+		-->
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+/*
+	Start gate (OURS: the 2002 game has none). A browser keeps audio silent until
+	the page gets a click or a key, and the game plays the title track from its
+	first frame, so the engine starts on that first input. The gate stays up,
+	with the text "Starting...", until the engine has drawn that first frame.
+	The type is the one the original Help! pages set for their own text
+	(HELP/*.htm: `td { font-family:verdana; font-size:12px }`).
+*/
+#gate {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	background-color: black;
+	font-family: verdana, sans-serif;
+	font-size: 12px;
+	text-align: center;
+	cursor: default;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+#gate.ready {
+	cursor: pointer;
+}
+
+/* The text takes no pointer input, so a press and its release always have
+   the gate itself as their target. The script changes the text at the press;
+   with the text node as the target, WebKit drops the click that follows
+   (the pressed node is no longer in the document). */
+#gate-text {
+	margin: 0 20px;
+	white-space: pre-line;
+	pointer-events: none;
+}
+
+/*
+	Help! panel: port of archive/macos/Sources/Cannonballs/HelpViewer.swift.
+	layer.backgroundColor = NSColor(white: 0, alpha: 0.6)   (HelpViewer.swift:71)
+	layoutPanel(): w = min(bounds.width - 40, 800), h = bounds.height - 56,
+	web view at y = 8 from the bottom, Close button centered in the 40 px band
+	above it, right edges aligned (HelpViewer.swift:99-110). AppKit y points
+	up; in CSS terms that is an 8 px top gap, the 40 px band, the page, and an
+	8 px bottom gap.
+*/
+#help {
+	position: fixed;
+	inset: 0;
+	display: none;
+	background-color: rgba(0, 0, 0, 0.6);
+}
+
+#help.open {
+	display: block;
+}
+
+#help-column {
+	width: min(calc(100% - 40px), 800px);
+	height: 100%;
+	margin: 0 auto;
+}
+
+#help-bar {
+	height: 40px;
+	padding-top: 8px;
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+}
+
+#help-close {
+	white-space: pre;
+}
+
+#help-page {
+	display: block;
+	width: 100%;
+	height: calc(100% - 56px);
+	border: 0;
+	background: transparent;
+}
+		</style>
+		$GODOT_HEAD_INCLUDE
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="gate"><div id="gate-text">Loading...</div></div>
+
+		<div id="help">
+			<div id="help-column">
+				<!-- NSButton(title: "Close  [Esc]"), bezelStyle .rounded: the
+				     system's own button (HelpViewer.swift:76-77) -->
+				<div id="help-bar"><button id="help-close" type="button">Close  [Esc]</button></div>
+				<iframe id="help-page" title="Help"></iframe>
+			</div>
+		</div>
+
+		<script src="$GODOT_URL"></script>
+		<script>
+const GODOT_CONFIG = $GODOT_CONFIG;
+const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+
+/* ------------------------------------------------------------------------
+ * Embedded files (single-file build only)
+ *
+ * tools/inline_web.py stores each file of the export folder as base64 text in
+ * a <script type="application/octet-stream"> block and lists the blocks in
+ * `CannonballsEmbedded`:  name -> { id, type, gzip }. A page opened from
+ * file:// cannot fetch its neighbors, so the two places where the engine asks
+ * for a URL (fetch for the .wasm, audioWorklet.addModule for the worklets) are
+ * answered from those blocks. With no table (a hosted folder build) nothing
+ * here changes what the browser does.
+ * --------------------------------------------------------------------- */
+const embedded = (typeof CannonballsEmbedded === 'object' && CannonballsEmbedded) || null;
+
+function baseName(url) {
+	return String(url).split(/[?#]/)[0].split('/').pop();
+}
+
+function base64ToBytes(text) {
+	if (typeof Uint8Array.fromBase64 === 'function') {
+		return Uint8Array.fromBase64(text);
+	}
+	// atob() in 1 MiB pieces (a multiple of 4 characters, so each piece is
+	// whole base64 groups).
+	const PIECE = 1 << 20;
+	const pad = text.endsWith('==') ? 2 : (text.endsWith('=') ? 1 : 0);
+	const out = new Uint8Array((text.length / 4) * 3 - pad);
+	let o = 0;
+	for (let i = 0; i < text.length; i += PIECE) {
+		const bin = atob(text.slice(i, i + PIECE));
+		for (let j = 0; j < bin.length; j++) {
+			out[o++] = bin.charCodeAt(j);
+		}
+	}
+	return out;
+}
+
+/** The embedded file as a byte stream. The block leaves the DOM, so the base64
+ *  text does not stay in memory beside the decoded bytes: one read per file. */
+function embeddedStream(name) {
+	const entry = embedded[name];
+	const block = document.getElementById(entry.id);
+	if (!block) {
+		throw new Error(`Embedded file '${name}' was read before`);
+	}
+	const bytes = base64ToBytes(block.textContent);
+	block.remove();
+	const stream = new Blob([bytes]).stream();
+	return entry.gzip ? stream.pipeThrough(new DecompressionStream('gzip')) : stream;
+}
+
+if (embedded) {
+	const pageFetch = window.fetch.bind(window);
+	window.fetch = function (resource, options) {
+		const name = baseName(resource instanceof Request ? resource.url : resource);
+		if (!embedded[name]) {
+			return pageFetch(resource, options);
+		}
+		try {
+			return Promise.resolve(new Response(embeddedStream(name), {
+				status: 200,
+				headers: { 'content-type': embedded[name].type },
+			}));
+		} catch (err) {
+			return Promise.reject(err);
+		}
+	};
+
+	if (typeof AudioWorklet !== 'undefined') {
+		// The worklet module goes in as a data: URL, straight from its base64
+		// block. A file:// page has an opaque origin, and Chromium and WebKit
+		// refuse a blob: URL as a worklet module there (Firefox takes it). All
+		// three take a data: URL.
+		const pageAddModule = AudioWorklet.prototype.addModule;
+		AudioWorklet.prototype.addModule = function (url, options) {
+			const entry = embedded[baseName(url)];
+			if (!entry || entry.gzip) {
+				return pageAddModule.call(this, url, options);
+			}
+			const text = document.getElementById(entry.id).textContent;
+			return pageAddModule.call(this, `data:${entry.type};base64,${text}`, options);
+		};
+	}
+}
+
+/* ------------------------------------------------------------------------
+ * Host page functions the game calls
+ * --------------------------------------------------------------------- */
+
+/**
+ * Port-side plumbing between the game and this page (no 2002 counterpart).
+ * The game reaches it through JavaScriptBridge.get_interface("CannonballsHost").
+ */
+const CannonballsHost = {
+	/** --uitest frames by name (boot.gd `_snap`): a web page has no folder
+	 *  beside it to write PNG files to. tools/web_uitest.py collects these. */
+	snapshots: {},
+	snapshot: function (name, pngBase64) {
+		this.snapshots[name] = pngBase64;
+	},
+
+	/** The exit code of a run. boot.gd `close()` sets it before it calls
+	 *  `destroy`. tools/web_uitest.py reads it. */
+	exitCode: null,
+
+	/**
+	 * One file of the Help! tree, sent by help_viewer.gd before the first
+	 * page opens. The pages are in the game's asset pack, where this page
+	 * cannot read them, so the game hands them over. (The Windows build does
+	 * the same thing with a real folder: help_viewer.gd `_disk_help_dir`.)
+	 * Path in the tree -> the file as base64 text.
+	 */
+	helpFiles: new Map(),
+	provideHelpFile: function (path, base64) {
+		this.helpFiles.set(path, base64);
+	},
+};
+window.CannonballsHost = CannonballsHost;
+
+/*
+	Pointer position (OURS). The game draws its own pointer and moves it at
+	each mouse event (src/ui/mouse_pointer.gd, Camera.java:67-73), with the
+	system pointer hidden over the canvas. When the start gate or the Help!
+	panel goes away over a mouse at rest, no event arrives, and the cutlass
+	would stay at its old place until the mouse moves. So the page keeps the
+	last mouse position and repeats it to the engine at those two moments.
+	The engine reads the mouse from `pointermove` on the window, and it drops
+	a move while it has the mouse outside the canvas (after `mouseleave`, with
+	no button down), which a `mouseover` on the canvas ends.
+*/
+const PointerSync = (function () {
+	let last = null;
+	function record(event) {
+		if (event.pointerType !== 'touch') {
+			last = { clientX: event.clientX, clientY: event.clientY };
+		}
+	}
+	window.addEventListener('pointermove', record, true);
+	window.addEventListener('pointerdown', record, true);
+	return {
+		/** A position that this window's own events do not show: the mouse
+		 *  inside the Help! page, which is another document. */
+		set: function (clientX, clientY) {
+			last = { clientX: clientX, clientY: clientY };
+		},
+		send: function () {
+			if (last === null) {
+				return;
+			}
+			document.getElementById('canvas').dispatchEvent(new MouseEvent('mouseover', last));
+			window.dispatchEvent(new PointerEvent('pointermove', Object.assign({ pointerType: 'mouse' }, last)));
+		},
+	};
+}());
+
+const HelpPanel = (function () {
+	const panel = document.getElementById('help');
+	const frame = document.getElementById('help-page');
+	const closeButton = document.getElementById('help-close');
+	const TYPES = { gif: 'image/gif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+	let pageUrl = null;
+
+	function extension(path) {
+		return path.split('.').pop().toLowerCase();
+	}
+
+	/** A bundled image as a data: URL. A blob: URL fails: when this page
+	 *  comes from file://, Chromium does not let the help document load a
+	 *  blob that this page made ("Not allowed to load local resource"). */
+	function resourceUrl(path) {
+		return `data:${TYPES[extension(path)]};base64,${CannonballsHost.helpFiles.get(path)}`;
+	}
+
+	/*
+		Runs inside every help page, ahead of the page's own markup. It is the
+		counterpart of three WKWebView hooks in HelpViewer.swift:
+		- the `clearBody` WKUserScript (lines 48-60): the pages hard-code BODY
+		  BGCOLOR=#FFFFFF, and only their panel art must paint;
+		- webView(_:decidePolicyFor:) (lines 137-148): links to other bundled
+		  pages stay in the panel, everything else goes to the real browser;
+		- the Esc key monitor (lines 82-86), because key events inside an
+		  iframe do not reach the page around it.
+		A fourth hook has no Swift counterpart: it reports the mouse position
+		for PointerSync.
+		The .htm files themselves are not changed.
+	*/
+	const PAGE_HOOKS = '<style>body { background: transparent !important; }</style>'
+		+ '<script>(' + (function () {
+			document.addEventListener('click', function (event) {
+				let link = event.target;
+				while (link && !(link.tagName === 'A' && link.hasAttribute('href'))) {
+					link = link.parentElement;
+				}
+				if (!link) {
+					return;
+				}
+				const href = link.getAttribute('href');
+				if (href.charAt(0) === '#' || /^javascript:/i.test(href)) {
+					return; // an anchor in this page, or the page's own windowOpen()
+				}
+				event.preventDefault();
+				if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+					window.open(href, '_blank', 'noopener');
+				} else {
+					parent.postMessage({ cannonballsHelp: 'navigate', page: href }, '*');
+				}
+			}, true);
+			document.addEventListener('keydown', function (event) {
+				if (event.key === 'Escape') {
+					event.preventDefault();
+					parent.postMessage({ cannonballsHelp: 'dismiss' }, '*');
+				}
+			}, true);
+			// OURS, for PointerSync: mouse events inside an iframe do not
+			// reach the page around it either.
+			document.addEventListener('pointermove', function (event) {
+				parent.postMessage({ cannonballsHelp: 'mouse', at: [event.clientX, event.clientY] }, '*');
+			}, true);
+		}).toString() + ')();<\/script>';
+
+	/** A bundled page as a document URL. A blob: document cannot resolve the
+	 *  page's relative image names, so each quoted name of a bundled image
+	 *  (markup attributes and the tutorial pages' rollover scripts alike)
+	 *  becomes that image's data: URL. */
+	function documentUrl(file) {
+		const base64 = CannonballsHost.helpFiles.get(file);
+		if (!base64) {
+			return null;
+		}
+		// The pages declare charset=iso-8859-1, which browsers read as windows-1252.
+		const source = new TextDecoder('windows-1252').decode(base64ToBytes(base64));
+		const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
+		const mapped = source.replace(/(["'])([^"'<>\s]+)\1/g, function (whole, quote, value) {
+			const path = folder + value;
+			if (extension(path) in TYPES && CannonballsHost.helpFiles.has(path)) {
+				return quote + resourceUrl(path) + quote;
+			}
+			return whole;
+		});
+		return URL.createObjectURL(new Blob([PAGE_HOOKS, mapped], { type: 'text/html;charset=utf-8' }));
+	}
+
+	function load(page) {
+		const [file, fragment] = page.split('#');
+		const url = documentUrl(file);
+		if (!url) {
+			console.error(`Help page '${file}' is not in the bundled HELP tree`);
+			return false;
+		}
+		if (pageUrl) {
+			URL.revokeObjectURL(pageUrl);
+		}
+		pageUrl = url;
+		// replace(), so a page change adds no entry to the tab's history
+		frame.contentWindow.location.replace(fragment ? `${url}#${fragment}` : url);
+		return true;
+	}
+
+	function dismiss() {
+		if (!panel.classList.contains('open')) {
+			return;
+		}
+		panel.classList.remove('open');
+		frame.contentWindow.location.replace('about:blank');
+		if (pageUrl) {
+			URL.revokeObjectURL(pageUrl);
+			pageUrl = null;
+		}
+		// host.window?.makeFirstResponder(host)   (HelpViewer.swift:131)
+		document.getElementById('canvas').focus();
+		PointerSync.send();
+	}
+
+	closeButton.addEventListener('click', dismiss);
+	// "swallow clicks on the dimmed backdrop; click outside the page closes it"
+	// (HelpViewer.swift:120-124). The Close button is its own target.
+	panel.addEventListener('mousedown', function (event) {
+		if (event.target !== closeButton) {
+			dismiss();
+		}
+	});
+	// OURS: the engine reads the mouse from the window, so a move over this
+	// panel would move the game's own pointer under the dimmed backdrop,
+	// below the system pointer. The panel keeps those moves.
+	panel.addEventListener('pointermove', function (event) {
+		event.stopPropagation();
+	});
+	// keyCode 53 = Esc (HelpViewer.swift:84). Capture phase: the game's canvas
+	// must not get the key that closes the panel.
+	window.addEventListener('keydown', function (event) {
+		if (event.key === 'Escape' && panel.classList.contains('open')) {
+			event.preventDefault();
+			event.stopPropagation();
+			dismiss();
+		}
+	}, true);
+	window.addEventListener('message', function (event) {
+		if (event.source !== frame.contentWindow || !event.data) {
+			return;
+		}
+		if (event.data.cannonballsHelp === 'navigate') {
+			load(String(event.data.page));
+		} else if (event.data.cannonballsHelp === 'dismiss') {
+			dismiss();
+		} else if (event.data.cannonballsHelp === 'mouse') {
+			const box = frame.getBoundingClientRect();
+			PointerSync.set(box.left + Number(event.data.at[0]), box.top + Number(event.data.at[1]));
+		}
+	});
+
+	return {
+		/** HelpViewer.present(over:file:fragment:): an open panel loads the
+		 *  new page in place (HelpViewer.swift:31-34). */
+		present: function (page) {
+			if (load(page)) {
+				panel.classList.add('open');
+				frame.focus(); // makeFirstResponder(viewer.webView), HelpViewer.swift:41
+			}
+		},
+		dismiss: dismiss,
+	};
+}());
+
+/**
+ * Main.java:248-253  `HostPage.call("launchHelpPage", [string])`, with the
+ * original argument: a page of the bundled Help! tree, and for one caller an
+ * anchor too (HUD.java:964 "gettingstarted.htm#playing"). What the 2002 host
+ * page did with it is lost. This body is OURS: the in-window panel of the
+ * macOS build (HelpViewer.swift).
+ */
+function launchHelpPage(page) { // eslint-disable-line no-unused-vars
+	HelpPanel.present(String(page));
+}
+
+/*
+	The wait between `destroy` and the reload, in milliseconds (OURS). The
+	engine keeps user:// (the name, the options, the career record) in
+	IndexedDB, and it starts that save at the next frame after the game writes
+	a file. No path of the game writes a file and closes in the same frame,
+	so a save is complete long before a player can reach Quit. This wait is a
+	margin for a slow browser, and nobody measured its length.
+*/
+const SAVE_MARGIN_MS = 250;
+let destroyed = false;
+
+/**
+ * Main.java:353-362  `close()` ends with `HostPage.call("destroy", null)`:
+ * the applet left its own stop to the host page. boot.gd `close()` makes the
+ * same call here, so the engine's shutdown code does not run. That code can
+ * spin and freeze the tab (windows/web/README.md, "Known limits").
+ *
+ * What the 2002 host page did with the call is lost. This body is OURS: the
+ * start gate covers the game, and then the page loads again. The reload
+ * removes the engine and puts the host page back in the state it had before
+ * the game started. A run with test arguments stays as it is, so that
+ * tools/web_uitest.py can read the result.
+ */
+function destroy() {
+	if (destroyed || userArgs.length !== 0) {
+		return;
+	}
+	destroyed = true;
+	const gate = document.getElementById('gate');
+	gate.classList.remove('ready');
+	document.getElementById('gate-text').textContent = 'Loading...';
+	gate.style.display = 'flex';
+	window.setTimeout(function () {
+		window.location.reload();
+	}, SAVE_MARGIN_MS);
+}
+
+/* ------------------------------------------------------------------------
+ * Start
+ * --------------------------------------------------------------------- */
+
+// The page's counterpart of command-line arguments, for the test modes in
+// boot.gd:  Cannonballs.html#--uitest  ->  OS.get_cmdline_user_args().
+const userArgs = decodeURIComponent(window.location.hash.slice(1)).split(/\s+/).filter(Boolean);
+
+(function () {
+	const gate = document.getElementById('gate');
+	const gateText = document.getElementById('gate-text');
+	const engine = new Engine(Object.assign({}, GODOT_CONFIG, {
+		'onProgress': function (current, total) {
+			if (current > 0 && total > 0 && !gate.classList.contains('ready')) {
+				gateText.textContent = `Loading... ${Math.floor((current / total) * 100)}%`;
+			}
+		},
+	}));
+	const executable = GODOT_CONFIG['executable'];
+	const mainPack = GODOT_CONFIG['mainPack'] || `${executable}.pck`;
+
+	function fail(err) {
+		console.error(err);
+		const message = (err instanceof Error) ? err.message : String(err);
+		gate.classList.remove('ready');
+		gate.style.display = 'flex';
+		gateText.textContent = message;
+	}
+
+	const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
+	if (embedded && typeof DecompressionStream === 'undefined') {
+		missing.push('DecompressionStream - Check web browser version');
+	}
+	if (missing.length !== 0) {
+		fail(`This browser cannot run the game. It has no:\n${missing.join('\n')}`);
+		return;
+	}
+
+	// The engine and the pack load before the first input, so the game starts
+	// at the click with no more wait.
+	let pack = null;
+	try {
+		pack = embedded
+			? new Response(embeddedStream(mainPack)).arrayBuffer().then((buffer) => engine.preloadFile(buffer, mainPack))
+			: engine.preloadFile(mainPack, mainPack);
+	} catch (err) {
+		fail(err);
+		return;
+	}
+
+	Promise.all([engine.init(executable), pack]).then(function () {
+		function showReady() {
+			gateText.textContent = 'Click to play';
+		}
+		function showStarting() {
+			gateText.textContent = 'Starting...';
+		}
+		showReady();
+		gate.classList.add('ready');
+
+		function start(event) {
+			// Enter and Space start the game too: the keys that press a
+			// button. Browsers differ on which other keys let a page play audio.
+			if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') {
+				return;
+			}
+			gate.removeEventListener('click', start);
+			window.removeEventListener('keydown', start);
+			gate.removeEventListener('pointerdown', showStarting);
+			gate.removeEventListener('pointercancel', showReady);
+			gate.removeEventListener('pointerleave', showReady);
+			gate.classList.remove('ready');
+			showStarting();
+			// The start runs in this input's own task (a browser can refuse
+			// audio that starts later), and it keeps the page busy until the
+			// engine has drawn its first frame. Then the gate goes away.
+			engine.start({
+				// engine.startGame() adds the same --main-pack argument
+				'args': ['--main-pack', mainPack].concat(userArgs.length ? ['--'].concat(userArgs) : []),
+				// The game closes through `destroy` (boot.gd `close()`), so the
+				// engine stops by itself only after a fault.
+				'onExit': function (code) {
+					CannonballsHost.exitCode = code;
+					destroy();
+				},
+			}).then(function () {
+				gate.style.display = 'none';
+				PointerSync.send();
+			}).catch(fail);
+		}
+		gate.addEventListener('click', start);
+		window.addEventListener('keydown', start);
+		// The text changes at the press. The release starts the engine, and
+		// the browser has no time to paint between the release and that
+		// busy start.
+		gate.addEventListener('pointerdown', showStarting);
+		gate.addEventListener('pointercancel', showReady);
+		gate.addEventListener('pointerleave', showReady);
+	}).catch(fail);
+}());
+		</script>
+	</body>
+</html>
