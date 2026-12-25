@@ -1,0 +1,1471 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>$GODOT_PROJECT_NAME</title>
+		<!--
+			Link preview (OURS) for the hosted copy on GitHub Pages. These tags stay
+			at the top of the file: a chat app reads only the first part of a page,
+			and this file is 39 MB. preview.jpg is the --uitest menu frame of the web
+			build, scaled to 840x630 and centered on black (pages/preview.jpg, shell/README.md).
+		-->
+		<meta name="description" content="WildTangent's 2002 multiplayer artillery game, rebuilt from its original code and art. Plays in the browser, no install.">
+		<meta property="og:type" content="website">
+		<meta property="og:site_name" content="Cannonballs! Resurrection">
+		<meta property="og:title" content="Cannonballs!">
+		<meta property="og:description" content="WildTangent's 2002 multiplayer artillery game, rebuilt from its original code and art. Plays in the browser, no install.">
+		<meta property="og:url" content="https://cannonballsresurrection.github.io/Cannonballs-Resurrection/">
+		<meta property="og:image" content="https://cannonballsresurrection.github.io/Cannonballs-Resurrection/preview.jpg">
+		<meta property="og:image:width" content="1200">
+		<meta property="og:image:height" content="630">
+		<meta property="og:image:alt" content="The Cannonballs! title screen">
+		<meta name="twitter:card" content="summary_large_image">
+		<meta name="theme-color" content="#000000">
+		<!--
+			Cannonballs! host page for the Web export (web/shell/README.md).
+
+			The 2002 game ran as an applet inside a host web page and called that
+			page's JavaScript (Main.java:438 `JSObject.getWindow`, then
+			`HostPage.call("launchHelpPage", ...)` at Main.java:253 and
+			`HostPage.call("destroy", null)` at Main.java:361). That page is lost.
+			This file is the host page again. It keeps the original function
+			names. Every function body here is OURS (an interpolation), and each
+			one says so where it is defined.
+
+			Godot fills the $GODOT_* placeholders at export. tools/inline_web.py
+			then folds the export folder into one self-contained .html and defines
+			`CannonballsEmbedded` (the embedded-file table this page reads).
+		-->
+		<!--
+			The exported page contains Godot Engine (https://godotengine.org),
+			under the MIT license that follows. The engine has third-party parts
+			with their own notices: see COPYRIGHT.txt in the Godot source
+			(https://github.com/godotengine/godot/blob/master/COPYRIGHT.txt).
+
+			Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md).
+			Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
+
+			Permission is hereby granted, free of charge, to any person obtaining a copy
+			of this software and associated documentation files (the "Software"), to deal
+			in the Software without restriction, including without limitation the rights
+			to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+			copies of the Software, and to permit persons to whom the Software is
+			furnished to do so, subject to the following conditions:
+
+			The above copyright notice and this permission notice shall be included in all
+			copies or substantial portions of the Software.
+
+			THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+			IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+			FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+			AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+			LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+			OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+			SOFTWARE.
+		-->
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+/* OURS, for touch screens: a drag that the page does not use must not pull
+   the page down (the browser's reload gesture). */
+html, body {
+	overscroll-behavior: none;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+}
+
+/* The game and the start gate take every touch themselves. The Help! panel
+   does not: its pages must scroll (see #help). */
+#canvas {
+	display: block;
+	touch-action: none;
+	/* a long press must not start a text selection or the system's callout */
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+	-webkit-tap-highlight-color: transparent;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+/*
+	Start gate (OURS: the 2002 game has none). A browser keeps audio silent until
+	the page gets a click or a key, and the game plays the title track from its
+	first frame, so the engine starts on that first input. The gate stays up,
+	with the text "Starting...", until the engine has drawn that first frame.
+	The type is the one the original Help! pages set for their own text
+	(HELP/*.htm: `td { font-family:verdana; font-size:12px }`).
+*/
+#gate {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	background-color: black;
+	font-family: verdana, sans-serif;
+	font-size: 12px;
+	text-align: center;
+	cursor: default;
+	user-select: none;
+	-webkit-user-select: none;
+	touch-action: none;
+	-webkit-tap-highlight-color: transparent;
+}
+
+#gate.ready {
+	cursor: pointer;
+}
+
+/* The text takes no pointer input, so a press and its release always have
+   the gate itself as their target. The script changes the text at the press;
+   with the text node as the target, WebKit drops the click that follows
+   (the pressed node is no longer in the document). */
+#gate-text {
+	margin: 0 20px;
+	white-space: pre-line;
+	pointer-events: none;
+}
+
+/*
+	The touch controls in words (OURS). The game has no control on its screen
+	for the arrow keys and the space bar, and this build adds none: a finger
+	on the island does that work (src/touch_controls.gd). The start gate is
+	where the page can say so. Only a phone or a tablet shows these lines.
+*/
+#gate-touch {
+	margin: 18px 20px 0;
+	color: #999;
+	line-height: 18px;
+	text-wrap: balance; /* an upright phone breaks the first line: no last line of one word */
+	pointer-events: none;
+}
+
+#gate-touch[hidden] {
+	display: none;
+}
+
+/*
+	Load progress (OURS, the 2002 game came from a local install). The bar
+	shows measured progress only: the blocks of the page that arrived, then
+	the bytes that came out of the decompressor (LoadBar below).
+*/
+#load {
+	margin: 14px 20px 0;
+	color: #999;
+	line-height: 18px;
+	pointer-events: none;
+}
+
+#load[hidden],
+#load-bar[hidden] {
+	display: none;
+}
+
+#load-bar {
+	width: 240px;
+	max-width: 60vw;
+	height: 6px;
+	margin: 0 auto 10px;
+	border: 1px solid #666;
+}
+
+#load-fill {
+	width: 0;
+	height: 100%;
+	background: #ccc;
+}
+
+@media (orientation: landscape) {
+	#gate-turn {
+		display: none;
+	}
+}
+
+/*
+	Help! panel: port of archive/macos/Sources/Cannonballs/HelpViewer.swift.
+	layer.backgroundColor = NSColor(white: 0, alpha: 0.6)   (HelpViewer.swift:71)
+	layoutPanel(): w = min(bounds.width - 40, 800), h = bounds.height - 56,
+	web view at y = 8 from the bottom, Close button centered in the 40 px band
+	above it, right edges aligned (HelpViewer.swift:99-110). AppKit y points
+	up; in CSS terms that is an 8 px top gap, the 40 px band, the page, and an
+	8 px bottom gap.
+*/
+#help {
+	position: fixed;
+	inset: 0;
+	display: none;
+	background-color: rgba(0, 0, 0, 0.6);
+	/* OURS: a finger can scroll a help page, and cannot zoom the game page */
+	touch-action: pan-x pan-y;
+}
+
+#help.open {
+	display: block;
+}
+
+#help-column {
+	width: min(calc(100% - 40px), 800px);
+	height: 100%;
+	margin: 0 auto;
+}
+
+#help-bar {
+	height: 40px;
+	padding-top: 8px;
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+}
+
+/* OURS: the 2002 help pages give the keys only. On a phone or a tablet this
+   line gives the touch controls, at the left of the Close button. */
+#help-touch {
+	flex: 1;
+	margin-right: 12px;
+	color: white;
+	font-family: verdana, sans-serif;
+	font-size: 11px;
+	line-height: 13px;
+}
+
+#help-touch[hidden] {
+	display: none;
+}
+
+#help-close {
+	white-space: pre;
+}
+
+#help-page {
+	display: block;
+	width: 100%;
+	height: calc(100% - 56px);
+	border: 0;
+	background: transparent;
+}
+
+/*
+	"Download for offline play" (OURS: the 2002 game had an installer). The
+	hosted page is one file, so the link gives the page itself. It shows on
+	the start gate. While the game runs it shows only in the black bars
+	beside the 800x600 view, never on the view (script: OfflineCopy). The
+	type is that of the gate.
+*/
+#offline {
+	position: fixed;
+	box-sizing: border-box;
+	padding: 7px 12px;
+	border: 1px solid #666;
+	background-color: black;
+	color: #bbb;
+	font-family: verdana, sans-serif;
+	font-size: 12px;
+	line-height: 16px;
+	text-align: center;
+	text-decoration: none;
+	cursor: pointer;
+	user-select: none;
+	-webkit-user-select: none;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+}
+
+#offline:hover,
+#offline:focus-visible {
+	border-color: white;
+	color: white;
+	outline: none;
+}
+
+#offline[hidden] {
+	display: none;
+}
+
+#offline.on-gate {
+	left: 50%;
+	bottom: 24px;
+	transform: translateX(-50%);
+	white-space: nowrap;
+}
+
+#offline.in-bar {
+	right: 8px;
+	bottom: 8px;
+}
+
+/*
+	The install note (OURS, script: InstallNote, worker: pages/sw.js). It
+	sits above the download link on the start gate and nowhere else. The type
+	is that of the gate.
+*/
+#install {
+	position: fixed;
+	left: 50%;
+	bottom: 68px;
+	transform: translateX(-50%);
+	box-sizing: border-box;
+	width: max-content;
+	max-width: calc(100vw - 40px);
+	color: #999;
+	font-family: verdana, sans-serif;
+	font-size: 12px;
+	line-height: 18px;
+	text-align: center;
+	text-wrap: balance;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+#install.alone {
+	bottom: 24px;
+}
+
+#install[hidden],
+#install-go[hidden] {
+	display: none;
+}
+
+#install-go {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: #bbb;
+	font: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+}
+
+#install-go:hover,
+#install-go:focus-visible {
+	color: white;
+	outline: none;
+}
+
+/*
+	The text input behind the on-screen keyboard (OURS, script: TextEntry).
+	Nobody sees it. A browser shows its keyboard only for a text input that
+	has the focus, and it must be on the page for that: 16 px type, because
+	iOS zooms the page for a smaller one.
+*/
+#keys {
+	position: fixed;
+	left: 0;
+	top: 0;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	outline: none;
+	opacity: 0;
+	font-size: 16px;
+	color: transparent;
+	background: transparent;
+	caret-color: transparent;
+	pointer-events: none;
+}
+		</style>
+		$GODOT_HEAD_INCLUDE
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="gate">
+			<div id="gate-text">Loading...</div>
+			<div id="load">
+				<div id="load-bar" hidden><div id="load-fill"></div></div>
+				<div>This is a large file, so it may take a few moments to load.</div>
+			</div>
+			<div id="gate-touch" hidden>
+				<div>Drag to aim. Tap to start the power bar, then tap again to fire.</div>
+				<div id="gate-turn">Turn the screen sideways for a larger view.</div>
+			</div>
+		</div>
+
+		<div id="install" hidden><button id="install-go" type="button" hidden>Install as an app</button><span id="install-how"></span> The app plays offline and updates itself.</div>
+
+		<a id="offline" class="on-gate" href="" download="Cannonballs.html" hidden>Download for offline play</a>
+
+		<input id="keys" type="text" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" tabindex="-1" aria-hidden="true">
+
+		<div id="help">
+			<div id="help-column">
+				<!-- NSButton(title: "Close  [Esc]"), bezelStyle .rounded: the
+				     system's own button (HelpViewer.swift:76-77) -->
+				<div id="help-bar"><span id="help-touch" hidden>Touch: drag to aim, tap to start the power bar, tap again to fire. Tap the chat line to type.</span><button id="help-close" type="button">Close  [Esc]</button></div>
+				<iframe id="help-page" title="Help"></iframe>
+			</div>
+		</div>
+
+		<script>
+/* ------------------------------------------------------------------------
+ * Load progress (OURS)
+ *
+ * This script comes before the embedded blocks of the single-file build, so
+ * it runs while the browser still reads the 38 MB page. Two phases have a
+ * real measure:
+ *   1. Download: tools/inline_web.py splits each file into blocks of 256 KiB
+ *      of text. A block is complete when the next one is in the document.
+ *   2. Unpack: the bytes that come out of embeddedStream (gzip), against the
+ *      file sizes in the table. The engine compiles the .wasm as it reads.
+ * A hosted folder build has no blocks, and the engine's own onProgress
+ * (fetch with Content-Length) gives the download.
+ * --------------------------------------------------------------------- */
+const LoadBar = (function () {
+	const box = document.getElementById('load');
+	const bar = document.getElementById('load-bar');
+	const fill = document.getElementById('load-fill');
+	const text = document.getElementById('gate-text');
+	let chunks = null;      // [[id, chars], ...] in document order
+	let next = 0;           // chunks[next] is not in the document yet
+	let done = 0;           // characters in complete chunks
+	let total = 0;
+	let unpacked = 0;
+	let unpackTotal = 0;
+	let timer = 0;
+
+	function show(label, fraction) {
+		const f = Math.max(0, Math.min(1, fraction));
+		bar.hidden = false;
+		fill.style.width = `${(f * 100).toFixed(1)}%`;
+		text.textContent = `${label} ${Math.floor(f * 100)}%`;
+	}
+	function poll() {
+		// A top-level `const` of another script: in scope, not on `window`.
+		const table = (typeof CannonballsEmbedded === 'object' && CannonballsEmbedded) || null;
+		if (!table) {
+			return;
+		}
+		if (!chunks) {
+			chunks = [];
+			for (const name of Object.keys(table)) {
+				const entry = table[name];
+				const per = Math.ceil(entry.chars / entry.ids.length);
+				entry.ids.forEach((id, j) => {
+					chunks.push([id, j < entry.ids.length - 1 ? per : entry.chars - per * j]);
+				});
+				total += entry.chars;
+				if (entry.gzip) {
+					unpackTotal += entry.size;
+				}
+			}
+		}
+		while (next < chunks.length && document.getElementById(chunks[next][0])) {
+			if (next > 0) {
+				done += chunks[next - 1][1];
+			}
+			next++;
+		}
+		show('Loading...', done / total);
+	}
+	timer = setInterval(poll, 100);
+	return {
+		/** The page script runs: every block is in the document. */
+		downloaded: function () {
+			clearInterval(timer);
+			poll();
+			if (chunks) {
+				show('Loading...', 1);
+			}
+		},
+		/** Bytes out of the decompressor (single-file build). */
+		unpack: function (bytes) {
+			unpacked += bytes;
+			if (unpackTotal > 0) {
+				show('Unpacking...', unpacked / unpackTotal);
+			}
+		},
+		/** The engine's own download progress (hosted folder build). */
+		download: function (current, total) {
+			show('Loading...', current / total);
+		},
+		hide: function () {
+			clearInterval(timer);
+			box.hidden = true;
+		},
+	};
+}());
+		</script>
+		<script src="$GODOT_URL"></script>
+		<script>
+const GODOT_CONFIG = $GODOT_CONFIG;
+const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+
+/* ------------------------------------------------------------------------
+ * Embedded files (single-file build only)
+ *
+ * tools/inline_web.py stores each file of the export folder as base64 text in
+ * a <script type="application/octet-stream"> block and lists the blocks in
+ * `CannonballsEmbedded`:  name -> { id, type, gzip }. A page opened from
+ * file:// cannot fetch its neighbors, so the two places where the engine asks
+ * for a URL (fetch for the .wasm, audioWorklet.addModule for the worklets) are
+ * answered from those blocks. With no table (a hosted folder build) nothing
+ * here changes what the browser does.
+ * --------------------------------------------------------------------- */
+const embedded = (typeof CannonballsEmbedded === 'object' && CannonballsEmbedded) || null;
+LoadBar.downloaded();
+
+function baseName(url) {
+	return String(url).split(/[?#]/)[0].split('/').pop();
+}
+
+function base64ToBytes(text) {
+	if (typeof Uint8Array.fromBase64 === 'function') {
+		return Uint8Array.fromBase64(text);
+	}
+	// atob() in 1 MiB pieces (a multiple of 4 characters, so each piece is
+	// whole base64 groups).
+	const PIECE = 1 << 20;
+	const pad = text.endsWith('==') ? 2 : (text.endsWith('=') ? 1 : 0);
+	const out = new Uint8Array((text.length / 4) * 3 - pad);
+	let o = 0;
+	for (let i = 0; i < text.length; i += PIECE) {
+		const bin = atob(text.slice(i, i + PIECE));
+		for (let j = 0; j < bin.length; j++) {
+			out[o++] = bin.charCodeAt(j);
+		}
+	}
+	return out;
+}
+
+/** The embedded file as a byte stream. The block leaves the DOM, so the base64
+ *  text does not stay in memory beside the decoded bytes: one read per file. */
+function embeddedStream(name) {
+	const entry = embedded[name];
+	const parts = entry.ids.map(function (id) {
+		const block = document.getElementById(id);
+		if (!block) {
+			throw new Error(`Embedded file '${name}' was read before`);
+		}
+		// Each block is whole base64 groups, so it decodes by itself.
+		const bytes = base64ToBytes(block.textContent);
+		block.remove();
+		return bytes;
+	});
+	const stream = new Blob(parts).stream();
+	if (!entry.gzip) {
+		return stream;
+	}
+	return stream.pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TransformStream({
+		transform: function (piece, controller) {
+			LoadBar.unpack(piece.byteLength);
+			controller.enqueue(piece);
+		},
+	}));
+}
+
+if (embedded) {
+	const pageFetch = window.fetch.bind(window);
+	window.fetch = function (resource, options) {
+		const name = baseName(resource instanceof Request ? resource.url : resource);
+		if (!embedded[name]) {
+			return pageFetch(resource, options);
+		}
+		try {
+			return Promise.resolve(new Response(embeddedStream(name), {
+				status: 200,
+				headers: { 'content-type': embedded[name].type },
+			}));
+		} catch (err) {
+			return Promise.reject(err);
+		}
+	};
+
+	if (typeof AudioWorklet !== 'undefined') {
+		// The worklet module goes in as a data: URL, straight from its base64
+		// block. A file:// page has an opaque origin, and Chromium and WebKit
+		// refuse a blob: URL as a worklet module there (Firefox takes it). All
+		// three take a data: URL.
+		const pageAddModule = AudioWorklet.prototype.addModule;
+		AudioWorklet.prototype.addModule = function (url, options) {
+			const entry = embedded[baseName(url)];
+			if (!entry || entry.gzip) {
+				return pageAddModule.call(this, url, options);
+			}
+			const text = entry.ids.map((id) => document.getElementById(id).textContent).join('');
+			return pageAddModule.call(this, `data:${entry.type};base64,${text}`, options);
+		};
+	}
+}
+
+/* ------------------------------------------------------------------------
+ * Host page functions the game calls
+ * --------------------------------------------------------------------- */
+
+/**
+ * Port-side plumbing between the game and this page (no 2002 counterpart).
+ * The game reaches it through JavaScriptBridge.get_interface("CannonballsHost").
+ */
+const CannonballsHost = {
+	/** --uitest frames by name (boot.gd `_snap`): a web page has no folder
+	 *  beside it to write PNG files to. tools/web_uitest.py collects these. */
+	snapshots: {},
+	snapshot: function (name, pngBase64) {
+		this.snapshots[name] = pngBase64;
+	},
+
+	/** The exit code of a run. boot.gd `close()` sets it before it calls
+	 *  `destroy`. tools/web_uitest.py reads it. */
+	exitCode: null,
+
+	/**
+	 * One file of the Help! tree, sent by help_viewer.gd before the first
+	 * page opens. The pages are in the game's asset pack, where this page
+	 * cannot read them, so the game hands them over. (The Windows build does
+	 * the same thing with a real folder: help_viewer.gd `_disk_help_dir`.)
+	 * Path in the tree -> the file as base64 text.
+	 */
+	helpFiles: new Map(),
+	provideHelpFile: function (path, base64) {
+		this.helpFiles.set(path, base64);
+	},
+
+	/**
+	 * The text line that the game shows at this moment, for the on-screen
+	 * keyboard (TextEntry below). src/touch_controls.gd `_publish` calls it
+	 * when the line changes. `id` is "name" (the Your Name popup), "chat"
+	 * (the chat line of a match) or "" (no line). The box is in the game's
+	 * 800x600 view, y down. `active` is false for a chat line that waits for
+	 * its 'C' key.
+	 */
+	setTextField: function (id, x, y, w, h, active, text) {
+		TextEntry.setField(id, x, y, w, h, active, text);
+	},
+
+	/** The game's three entry points for TextEntry (touch_controls.gd
+	 *  `_connect_page`): focus(id), text(id, value), key(id, name). */
+	connectTextEntry: function (focus, text, key) {
+		TextEntry.connect({ focus: focus, text: text, key: key });
+	},
+};
+window.CannonballsHost = CannonballsHost;
+
+/* ------------------------------------------------------------------------
+ * Touch screens (OURS: the 2002 game had a mouse and a keyboard)
+ *
+ * The engine changes a touch on the canvas into the game's mouse click, and
+ * src/touch_controls.gd changes a finger on the island into the arrow keys
+ * and the space bar. This page adds the one thing that only a page can do:
+ * the on-screen keyboard.
+ * --------------------------------------------------------------------- */
+
+/** True for a phone or a tablet: the primary pointer is a finger and nothing
+ *  can hover. A laptop that also has a touch screen is not one. */
+const TOUCH_FIRST = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+
+/** The game's 800x600 view inside a box of the page (project.godot: stretch
+ *  aspect "keep" puts it in the center, as large as the box permits). */
+function viewIn(left, top, width, height) {
+	const scale = Math.min(width / 800, height / 600);
+	return {
+		scale: scale,
+		left: left + (width - 800 * scale) / 2,
+		top: top + (height - 600 * scale) / 2,
+	};
+}
+
+/*
+	A browser shows its keyboard only while a text input has the focus, and a
+	phone accepts that focus only inside the handler of a tap. The game draws
+	its two text lines itself (the Your Name bar and the chat line), so the
+	page keeps one text input that nobody sees. A tap on a text line of the
+	game gives the focus to that input. The input then holds the same text as
+	the line: at each change the game gets the new text and types the
+	difference with its own key events (Backspace and characters), so the
+	game's own rules for a name and for a chat line stay in force. The game
+	answers with the text that it accepted.
+
+	The keyboard covers the lower part of the page and the page does not
+	become smaller (window.visualViewport does). While the keyboard is open,
+	the canvas moves up until the text line is above the keyboard. The engine
+	reads touch positions against the canvas box, so they stay correct.
+*/
+const TextEntry = (function () {
+	const canvas = document.getElementById('canvas');
+	const keys = document.getElementById('keys');
+	const TAP_SLOP = 10; // page pixels: a finger that moves more did not tap
+	const MARGIN = 6;    // page pixels between the text line and the keyboard
+	let field = null;    // the game's text line: { id, x, y, w, h, active, text }
+	let game = null;     // the game's entry points: { focus, text, key }
+	let entry = null;    // id of the line that the keyboard writes to
+	let down = null;     // a touch that started on the text line
+	let composing = false;
+	let refocus = false;
+	let shift = 0;       // page pixels that the canvas is up
+
+	function onField(clientX, clientY) {
+		if (!field) {
+			return false;
+		}
+		const box = canvas.getBoundingClientRect();
+		const view = viewIn(box.left, box.top, box.width, box.height);
+		const x = (clientX - view.left) / view.scale;
+		const y = (clientY - view.top) / view.scale;
+		return x >= field.x && x < field.x + field.w && y >= field.y && y < field.y + field.h;
+	}
+
+	/** Moves the canvas so that the text line is above the keyboard. */
+	function place() {
+		const seen = window.visualViewport;
+		let up = 0;
+		if (entry !== null && field && seen) {
+			const box = canvas.getBoundingClientRect();
+			const view = viewIn(box.left, box.top + shift, box.width, box.height);
+			const lineTop = view.top + field.y * view.scale;
+			const lineBottom = view.top + (field.y + field.h) * view.scale;
+			// as far up as the line needs, and never so far that its top leaves the page
+			up = Math.max(0, Math.min(lineBottom + MARGIN - (seen.offsetTop + seen.height),
+				lineTop - MARGIN - seen.offsetTop));
+		}
+		if (up !== shift) {
+			shift = up;
+			canvas.style.transform = up ? `translateY(${-up}px)` : '';
+		}
+	}
+
+	function release() {
+		entry = null;
+		composing = false;
+		if (document.activeElement === keys) {
+			keys.blur();
+			canvas.focus();
+		}
+		place();
+	}
+
+	function keyboardHidden() {
+		const seen = window.visualViewport;
+		return !seen || seen.height > window.innerHeight - 100;
+	}
+
+	/** Runs inside the handler of a tap on the text line. */
+	function begin() {
+		if (!game || !field) {
+			return;
+		}
+		const id = field.id;
+		game.focus(id); // the game opens a chat line here, and answers through setField
+		if (!field || field.id !== id || !field.active) {
+			return;
+		}
+		entry = id;
+		keys.enterKeyHint = (id === 'chat') ? 'send' : 'done';
+		keys.value = field.text;
+		if (document.activeElement === keys && keyboardHidden()) {
+			// The input has the focus and no keyboard shows. This is reported
+			// for Android after its Back button (not tested on a device). A
+			// second focus() can do nothing then, so the input lets go first.
+			refocus = true;
+			keys.blur();
+			refocus = false;
+		}
+		keys.focus({ preventScroll: true });
+		keys.setSelectionRange(keys.value.length, keys.value.length);
+		place();
+	}
+
+	// Capture phase on the window: these run before the engine's own touch
+	// handlers on the canvas.
+	window.addEventListener('touchstart', function (event) {
+		const touch = event.changedTouches[0];
+		down = null;
+		if (event.target === canvas && event.touches.length === 1 && onField(touch.clientX, touch.clientY)) {
+			down = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+		}
+	}, true);
+	window.addEventListener('touchend', function (event) {
+		const start = down;
+		down = null;
+		if (!start) {
+			return;
+		}
+		const touch = Array.prototype.find.call(event.changedTouches, (t) => t.identifier === start.id);
+		if (touch && Math.hypot(touch.clientX - start.x, touch.clientY - start.y) <= TAP_SLOP
+				&& onField(touch.clientX, touch.clientY)) {
+			begin();
+		}
+	}, true);
+	window.addEventListener('touchcancel', function () {
+		down = null;
+	}, true);
+
+	// The engine gives the focus to the canvas at each touch (its touchstart
+	// handler calls canvas.focus()), and the keyboard goes away with the
+	// focus. That is correct for a touch outside the text line. A touch on
+	// the line itself must not close the keyboard that it is there to open.
+	const canvasFocus = canvas.focus;
+	canvas.focus = function (options) {
+		if (down !== null && document.activeElement === keys) {
+			return;
+		}
+		canvasFocus.call(canvas, options);
+	};
+
+	function send() {
+		if (entry !== null && game) {
+			game.text(entry, keys.value); // the game answers through setField
+		}
+	}
+	keys.addEventListener('input', send);
+	// A keyboard that composes a word (Gboard on Android does) owns the text
+	// of the input until the word is complete, so the page does not write to
+	// the input in that time.
+	keys.addEventListener('compositionstart', function () {
+		composing = true;
+	});
+	keys.addEventListener('compositionend', function () {
+		composing = false;
+		send();
+	});
+
+	function command(name) {
+		const id = entry;
+		if (id === null || !game) {
+			return;
+		}
+		game.key(id, name);
+		if (entry === id) {
+			release(); // the game kept the line (Enter with no name): the keyboard goes
+		}
+	}
+	keys.addEventListener('keydown', function (event) {
+		if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) {
+			return;
+		}
+		event.preventDefault();
+		command(event.key);
+	});
+	// For a keyboard whose Enter key gives no keydown event.
+	keys.addEventListener('beforeinput', function (event) {
+		if (event.inputType === 'insertLineBreak') {
+			event.preventDefault();
+			command('Enter');
+		}
+	});
+	keys.addEventListener('blur', function () {
+		if (refocus) {
+			return;
+		}
+		entry = null;
+		composing = false;
+		place();
+		window.scrollTo(0, 0); // for a page that stays moved after the keyboard (reported for iOS)
+	});
+
+	if (window.visualViewport) {
+		window.visualViewport.addEventListener('resize', place);
+		window.visualViewport.addEventListener('scroll', place);
+	}
+	window.addEventListener('resize', place);
+
+	return {
+		connect: function (entryPoints) {
+			game = entryPoints;
+		},
+		setField: function (id, x, y, w, h, active, text) {
+			field = id ? { id: String(id), x: x, y: y, w: w, h: h, active: Boolean(active), text: String(text) } : null;
+			if (entry === null) {
+				return;
+			}
+			if (!field || field.id !== entry || !field.active) {
+				release(); // the line went away: the name is in, or the chat line is out
+			} else {
+				if (!composing && keys.value !== field.text) {
+					keys.value = field.text; // the game refused a character
+				}
+				place();
+			}
+		},
+	};
+}());
+
+/*
+	Pointer position (OURS). The game draws its own pointer and moves it at
+	each mouse event (src/ui/mouse_pointer.gd, Camera.java:67-73), with the
+	system pointer hidden over the canvas. When the start gate or the Help!
+	panel goes away over a mouse at rest, no event arrives, and the cutlass
+	would stay at its old place until the mouse moves. So the page keeps the
+	last mouse position and repeats it to the engine at those two moments.
+	The engine reads the mouse from `pointermove` on the window, and it drops
+	a move while it has the mouse outside the canvas (after `mouseleave`, with
+	no button down), which a `mouseover` on the canvas ends.
+*/
+const PointerSync = (function () {
+	let last = null;
+	function record(event) {
+		if (event.pointerType !== 'touch') {
+			last = { clientX: event.clientX, clientY: event.clientY };
+		}
+	}
+	window.addEventListener('pointermove', record, true);
+	window.addEventListener('pointerdown', record, true);
+	return {
+		/** A position that this window's own events do not show: the mouse
+		 *  inside the Help! page, which is another document. */
+		set: function (clientX, clientY) {
+			last = { clientX: clientX, clientY: clientY };
+		},
+		send: function () {
+			if (last === null) {
+				return;
+			}
+			document.getElementById('canvas').dispatchEvent(new MouseEvent('mouseover', last));
+			window.dispatchEvent(new PointerEvent('pointermove', Object.assign({ pointerType: 'mouse' }, last)));
+		},
+	};
+}());
+
+const HelpPanel = (function () {
+	const panel = document.getElementById('help');
+	const frame = document.getElementById('help-page');
+	const closeButton = document.getElementById('help-close');
+	const TYPES = { gif: 'image/gif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+	let pageUrl = null;
+
+	function extension(path) {
+		return path.split('.').pop().toLowerCase();
+	}
+
+	/** A bundled image as a data: URL. A blob: URL fails: when this page
+	 *  comes from file://, Chromium does not let the help document load a
+	 *  blob that this page made ("Not allowed to load local resource"). */
+	function resourceUrl(path) {
+		return `data:${TYPES[extension(path)]};base64,${CannonballsHost.helpFiles.get(path)}`;
+	}
+
+	/*
+		Runs inside every help page, ahead of the page's own markup. It is the
+		counterpart of three WKWebView hooks in HelpViewer.swift:
+		- the `clearBody` WKUserScript (lines 48-60): the pages hard-code BODY
+		  BGCOLOR=#FFFFFF, and only their panel art must paint;
+		- webView(_:decidePolicyFor:) (lines 137-148): links to other bundled
+		  pages stay in the panel, everything else goes to the real browser;
+		- the Esc key monitor (lines 82-86), because key events inside an
+		  iframe do not reach the page around it.
+		A fourth hook has no Swift counterpart: it reports the mouse position
+		for PointerSync.
+		The .htm files themselves are not changed.
+	*/
+	const PAGE_HOOKS = '<style>body { background: transparent !important; }</style>'
+		+ '<script>(' + (function () {
+			document.addEventListener('click', function (event) {
+				let link = event.target;
+				while (link && !(link.tagName === 'A' && link.hasAttribute('href'))) {
+					link = link.parentElement;
+				}
+				if (!link) {
+					return;
+				}
+				const href = link.getAttribute('href');
+				if (href.charAt(0) === '#' || /^javascript:/i.test(href)) {
+					return; // an anchor in this page, or the page's own windowOpen()
+				}
+				event.preventDefault();
+				if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+					window.open(href, '_blank', 'noopener');
+				} else {
+					parent.postMessage({ cannonballsHelp: 'navigate', page: href }, '*');
+				}
+			}, true);
+			document.addEventListener('keydown', function (event) {
+				if (event.key === 'Escape') {
+					event.preventDefault();
+					parent.postMessage({ cannonballsHelp: 'dismiss' }, '*');
+				}
+			}, true);
+			// OURS, for PointerSync: mouse events inside an iframe do not
+			// reach the page around it either.
+			document.addEventListener('pointermove', function (event) {
+				if (event.pointerType !== 'touch') { // a finger is not the mouse
+					parent.postMessage({ cannonballsHelp: 'mouse', at: [event.clientX, event.clientY] }, '*');
+				}
+			}, true);
+		}).toString() + ')();<\/script>';
+
+	/** A bundled page as a document URL. A blob: document cannot resolve the
+	 *  page's relative image names, so each quoted name of a bundled image
+	 *  (markup attributes and the tutorial pages' rollover scripts alike)
+	 *  becomes that image's data: URL. */
+	function documentUrl(file) {
+		const base64 = CannonballsHost.helpFiles.get(file);
+		if (!base64) {
+			return null;
+		}
+		// The pages declare charset=iso-8859-1, which browsers read as windows-1252.
+		const source = new TextDecoder('windows-1252').decode(base64ToBytes(base64));
+		const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
+		const mapped = source.replace(/(["'])([^"'<>\s]+)\1/g, function (whole, quote, value) {
+			const path = folder + value;
+			if (extension(path) in TYPES && CannonballsHost.helpFiles.has(path)) {
+				return quote + resourceUrl(path) + quote;
+			}
+			return whole;
+		});
+		return URL.createObjectURL(new Blob([PAGE_HOOKS, mapped], { type: 'text/html;charset=utf-8' }));
+	}
+
+	function load(page) {
+		const [file, fragment] = page.split('#');
+		const url = documentUrl(file);
+		if (!url) {
+			console.error(`Help page '${file}' is not in the bundled HELP tree`);
+			return false;
+		}
+		if (pageUrl) {
+			URL.revokeObjectURL(pageUrl);
+		}
+		pageUrl = url;
+		// replace(), so a page change adds no entry to the tab's history
+		frame.contentWindow.location.replace(fragment ? `${url}#${fragment}` : url);
+		return true;
+	}
+
+	function dismiss() {
+		if (!panel.classList.contains('open')) {
+			return;
+		}
+		panel.classList.remove('open');
+		frame.contentWindow.location.replace('about:blank');
+		if (pageUrl) {
+			URL.revokeObjectURL(pageUrl);
+			pageUrl = null;
+		}
+		// host.window?.makeFirstResponder(host)   (HelpViewer.swift:131)
+		document.getElementById('canvas').focus();
+		PointerSync.send();
+	}
+
+	closeButton.addEventListener('click', dismiss);
+	// "swallow clicks on the dimmed backdrop; click outside the page closes it"
+	// (HelpViewer.swift:120-124). The Close button is its own target.
+	panel.addEventListener('mousedown', function (event) {
+		if (event.target !== closeButton) {
+			dismiss();
+		}
+	});
+	// OURS: the engine reads the mouse from the window, so a move over this
+	// panel would move the game's own pointer under the dimmed backdrop,
+	// below the system pointer. The panel keeps those moves.
+	panel.addEventListener('pointermove', function (event) {
+		event.stopPropagation();
+	});
+	// keyCode 53 = Esc (HelpViewer.swift:84). Capture phase: the game's canvas
+	// must not get the key that closes the panel.
+	window.addEventListener('keydown', function (event) {
+		if (event.key === 'Escape' && panel.classList.contains('open')) {
+			event.preventDefault();
+			event.stopPropagation();
+			dismiss();
+		}
+	}, true);
+	window.addEventListener('message', function (event) {
+		if (event.source !== frame.contentWindow || !event.data) {
+			return;
+		}
+		if (event.data.cannonballsHelp === 'navigate') {
+			load(String(event.data.page));
+		} else if (event.data.cannonballsHelp === 'dismiss') {
+			dismiss();
+		} else if (event.data.cannonballsHelp === 'mouse') {
+			const box = frame.getBoundingClientRect();
+			PointerSync.set(box.left + Number(event.data.at[0]), box.top + Number(event.data.at[1]));
+		}
+	});
+
+	return {
+		/** HelpViewer.present(over:file:fragment:): an open panel loads the
+		 *  new page in place (HelpViewer.swift:31-34). */
+		present: function (page) {
+			if (load(page)) {
+				panel.classList.add('open');
+				frame.focus(); // makeFirstResponder(viewer.webView), HelpViewer.swift:41
+			}
+		},
+		dismiss: dismiss,
+	};
+}());
+
+/**
+ * Main.java:248-253  `HostPage.call("launchHelpPage", [string])`, with the
+ * original argument: a page of the bundled Help! tree, and for one caller an
+ * anchor too (HUD.java:964 "gettingstarted.htm#playing"). What the 2002 host
+ * page did with it is lost. This body is OURS: the in-window panel of the
+ * macOS build (HelpViewer.swift).
+ */
+function launchHelpPage(page) { // eslint-disable-line no-unused-vars
+	HelpPanel.present(String(page));
+}
+
+/*
+	The wait between `destroy` and the reload, in milliseconds (OURS). The
+	engine keeps user:// (the name, the options, the career record) in
+	IndexedDB, and it starts that save at the next frame after the game writes
+	a file. No path of the game writes a file and closes in the same frame,
+	so a save is complete long before a player can reach Quit. This wait is a
+	margin for a slow browser, and nobody measured its length.
+*/
+const SAVE_MARGIN_MS = 250;
+let destroyed = false;
+
+/**
+ * Main.java:353-362  `close()` ends with `HostPage.call("destroy", null)`:
+ * the applet left its own stop to the host page. boot.gd `close()` makes the
+ * same call here, so the engine's shutdown code does not run. That code can
+ * spin and freeze the tab (web/shell/README.md, "Known limits").
+ *
+ * What the 2002 host page did with the call is lost. This body is OURS: the
+ * start gate covers the game, and then the page loads again. The reload
+ * removes the engine and puts the host page back in the state it had before
+ * the game started. A run with test arguments stays as it is, so that
+ * tools/web_uitest.py can read the result.
+ */
+function destroy() {
+	if (destroyed || testRun) {
+		return;
+	}
+	destroyed = true;
+	OfflineCopy.end();
+	const gate = document.getElementById('gate');
+	gate.classList.remove('ready');
+	document.getElementById('gate-text').textContent = 'Loading...';
+	document.getElementById('gate-touch').hidden = true;
+	gate.style.display = 'flex';
+	window.setTimeout(function () {
+		window.location.reload();
+	}, SAVE_MARGIN_MS);
+}
+
+/* ------------------------------------------------------------------------
+ * Start
+ * --------------------------------------------------------------------- */
+
+// The page's counterpart of command-line arguments, for the test modes in
+// boot.gd:  Cannonballs.html#--uitest  ->  OS.get_cmdline_user_args().
+const userArgs = decodeURIComponent(window.location.hash.slice(1)).split(/\s+/).filter(Boolean);
+// OURS: `--seat` is not a test argument (src/remote_seat.gd). A page with
+// only that argument is a normal run: it quits, installs and updates as usual.
+const testRun = userArgs.some((arg) => arg !== '--seat' && !arg.startsWith('--seat='));
+
+/*
+	"Download for offline play" (OURS). The hosted game is this one file, so
+	the link points at the page's own address and the `download` attribute
+	makes the browser save it as Cannonballs.html. A saved copy opens from
+	disk with a double click and needs no network.
+
+	Where the link shows:
+	- Before the game starts: at the bottom of the start gate.
+	- While the game runs: only inside a black bar beside or below the
+	  800x600 view, and only when the bar has room for it. A window with the
+	  shape of the view has no bar, and then the link does not show. The link
+	  is never on the view.
+	- Not at all in a copy that opens from disk (it is the download), in a
+	  hosted folder build (the page is not the whole game there), in a test
+	  run, and on iOS or iPadOS. Safari there puts a saved page in the Files
+	  app and opens no page from disk. That the preview of the Files app
+	  cannot run the game is an assumption. No test examined it.
+	- On a phone or a tablet: on the start gate only. A thumb rests on those
+	  bars in a match.
+*/
+const OfflineCopy = (function () {
+	const link = document.getElementById('offline');
+	const EDGE = 8; // page pixels between the link and the edges of its bar
+	const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+		|| (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); // iPadOS says it is a Mac
+	const offered = Boolean(embedded) && /^https?:$/.test(window.location.protocol)
+		&& !testRun && !IOS;
+	let playing = false;
+	let ended = false;
+
+	function fits(maxWidth, maxHeight) {
+		link.style.maxWidth = `${Math.max(0, Math.floor(maxWidth))}px`;
+		const box = link.getBoundingClientRect();
+		return box.width <= maxWidth + 0.5 && box.height <= maxHeight + 0.5
+			&& link.scrollWidth <= link.clientWidth; // a word wider than the bar does not fit
+	}
+
+	function place() {
+		if (!offered || ended || (playing && TOUCH_FIRST)) {
+			link.hidden = true;
+			return;
+		}
+		link.hidden = false;
+		if (!playing) {
+			link.className = 'on-gate';
+			link.style.maxWidth = '';
+			return;
+		}
+		// The canvas fills the window (export_presets.cfg: canvas_resize_policy 2).
+		const view = viewIn(0, 0, window.innerWidth, window.innerHeight);
+		const beside = view.left - 2 * EDGE;
+		const below = view.top - 2 * EDGE;
+		link.className = 'in-bar';
+		if (!fits(beside, window.innerHeight - 2 * EDGE) && !fits(window.innerWidth - 2 * EDGE, below)) {
+			link.hidden = true;
+		}
+	}
+
+	if (offered) {
+		link.href = window.location.href.split('#')[0];
+		// A press on the link must not take the keyboard from the game.
+		link.addEventListener('mousedown', function (event) {
+			event.preventDefault();
+		});
+		link.addEventListener('click', function () {
+			if (playing) {
+				document.getElementById('canvas').focus();
+			}
+		});
+		window.addEventListener('resize', place);
+	}
+	place();
+
+	return {
+		link: link,
+		/** The game runs: the link goes from the gate to a bar. */
+		start: function () {
+			playing = true;
+			place();
+		},
+		/** `destroy`: the page loads again in a moment. */
+		end: function () {
+			ended = true;
+			place();
+		},
+	};
+}());
+
+/*
+	The installed app (OURS). The hosted site has a service worker
+	(pages/sw.js) and a manifest, so a browser can install the page as an
+	app. The app starts with no network, and the worker gets each new build
+	of the site by itself.
+
+	The page registers the worker where the download link shows, and on iOS
+	too: a hosted single-file build, no test run. A host with no sw.js gives
+	no worker, and then the note does not show.
+
+	The note is on the start gate only, above the download link:
+	- A browser that offers its install dialog to the page (Chrome, Edge,
+	  Android): the words "Install as an app" open that dialog.
+	- iOS, iPadOS and Safari on a Mac give the page no dialog. The note
+	  names the menu command.
+	- Other browsers (Firefox on a computer) cannot install a page: no note.
+	- The installed app: no note.
+
+	The worker tells the page when it holds a new build. The page then loads
+	again if it still shows the gate with no input. A game in progress
+	continues, and the next start gets the new build.
+*/
+const InstallNote = (function () {
+	const note = document.getElementById('install');
+	const button = document.getElementById('install-go');
+	const how = document.getElementById('install-how');
+	const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+		|| (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+	const MAC_SAFARI = !IOS && /Macintosh/.test(navigator.userAgent)
+		&& /Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)\/|Edg\//.test(navigator.userAgent);
+	const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+	const offered = Boolean(embedded) && /^https?:$/.test(window.location.protocol)
+		&& !testRun && 'serviceWorker' in navigator;
+	let worker = false;   // the site has a worker and the browser took it
+	let prompt = null;    // the browser's install dialog, when it offers one
+	let playing = false;
+
+	function place() {
+		const can = Boolean(prompt) || IOS || MAC_SAFARI;
+		note.hidden = !(offered && worker && can && !installed && !playing);
+		if (note.hidden) {
+			return;
+		}
+		button.hidden = !prompt;
+		how.textContent = prompt ? ':'
+			: IOS ? 'To install as an app: Share, then Add to Home Screen.'
+				: 'To install as an app: File, then Add to Dock.';
+		note.classList.toggle('alone', OfflineCopy.link.hidden);
+	}
+
+	if (offered) {
+		// The manifest and the icon of the Home Screen are files of the site.
+		// A copy that opens from disk has none, so the page names them here.
+		for (const [rel, href] of [['manifest', 'manifest.webmanifest'], ['apple-touch-icon', 'apple-touch-icon.png']]) {
+			const link = document.createElement('link');
+			link.rel = rel;
+			link.href = href;
+			document.head.appendChild(link);
+		}
+		navigator.serviceWorker.register('sw.js').then(function () {
+			worker = true;
+			place();
+		}).catch(function () {
+			// No sw.js on this host, or a browser mode with no workers.
+		});
+		// The page asks the worker (sw.js: 'cannonballs-hello'). The answer
+		// comes after the worker's check of this start, if the site has a
+		// new build.
+		if (navigator.serviceWorker.controller) {
+			navigator.serviceWorker.controller.postMessage({ type: 'cannonballs-hello' });
+		}
+		navigator.serviceWorker.addEventListener('message', function (event) {
+			const gate = document.getElementById('gate');
+			if (event.data && event.data.type === 'cannonballs-update' && !playing
+					&& gate.style.display !== 'none'
+					&& document.getElementById('gate-text').textContent !== 'Starting...') {
+				window.location.reload();
+			}
+		});
+		window.addEventListener('beforeinstallprompt', function (event) {
+			event.preventDefault();
+			prompt = event;
+			place();
+		});
+		window.addEventListener('appinstalled', function () {
+			prompt = null;
+			place();
+		});
+		button.addEventListener('click', function () {
+			if (prompt) {
+				prompt.prompt();
+				prompt = null; // a browser shows one dialog for each offer
+				place();
+			}
+		});
+	}
+
+	return {
+		button: button,
+		/** The game runs: the note goes away. */
+		start: function () {
+			playing = true;
+			place();
+		},
+	};
+}());
+
+(function () {
+	const gate = document.getElementById('gate');
+	const gateText = document.getElementById('gate-text');
+	const gateTouch = document.getElementById('gate-touch');
+	const engine = new Engine(Object.assign({}, GODOT_CONFIG, {
+		'onProgress': function (current, total) {
+			if (current > 0 && total > 0 && !gate.classList.contains('ready')) {
+				LoadBar.download(current, total);
+			}
+		},
+	}));
+	const executable = GODOT_CONFIG['executable'];
+	const mainPack = GODOT_CONFIG['mainPack'] || `${executable}.pck`;
+
+	function fail(err) {
+		console.error(err);
+		LoadBar.hide();
+		const message = (err instanceof Error) ? err.message : String(err);
+		gate.classList.remove('ready');
+		gate.style.display = 'flex';
+		gateText.textContent = message;
+	}
+
+	const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
+	if (embedded && typeof DecompressionStream === 'undefined') {
+		missing.push('DecompressionStream - Check web browser version');
+	}
+	if (missing.length !== 0) {
+		fail(`This browser cannot run the game. It has no:\n${missing.join('\n')}`);
+		return;
+	}
+
+	// The engine and the pack load before the first input, so the game starts
+	// at the click with no more wait.
+	let pack = null;
+	try {
+		pack = embedded
+			? new Response(embeddedStream(mainPack)).arrayBuffer().then((buffer) => engine.preloadFile(buffer, mainPack))
+			: engine.preloadFile(mainPack, mainPack);
+	} catch (err) {
+		fail(err);
+		return;
+	}
+
+	Promise.all([engine.init(executable), pack]).then(function () {
+		function showReady() {
+			gateText.textContent = TOUCH_FIRST ? 'Tap to play' : 'Click to play';
+		}
+		function showStarting() {
+			gateText.textContent = 'Starting...';
+		}
+		LoadBar.hide();
+		showReady();
+		gateTouch.hidden = !TOUCH_FIRST;
+		document.getElementById('help-touch').hidden = !TOUCH_FIRST;
+		gate.classList.add('ready');
+
+		function start(event) {
+			// Enter and Space start the game too: the keys that press a
+			// button. Browsers differ on which other keys let a page play audio.
+			if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') {
+				return;
+			}
+			// A key on the download link is for the link.
+			if (event.type === 'keydown' && (event.target === OfflineCopy.link || event.target === InstallNote.button)) {
+				return;
+			}
+			gate.removeEventListener('click', start);
+			window.removeEventListener('keydown', start);
+			gate.removeEventListener('pointerdown', showStarting);
+			gate.removeEventListener('pointercancel', showReady);
+			gate.removeEventListener('pointerleave', showReady);
+			gate.classList.remove('ready');
+			showStarting();
+			// The start runs in this input's own task (a browser can refuse
+			// audio that starts later), and it keeps the page busy until the
+			// engine has drawn its first frame. Then the gate goes away.
+			engine.start({
+				// engine.startGame() adds the same --main-pack argument
+				'args': ['--main-pack', mainPack].concat(userArgs.length ? ['--'].concat(userArgs) : []),
+				// The game closes through `destroy` (boot.gd `close()`), so the
+				// engine stops by itself only after a fault.
+				'onExit': function (code) {
+					CannonballsHost.exitCode = code;
+					destroy();
+				},
+			}).then(function () {
+				gate.style.display = 'none';
+				OfflineCopy.start();
+				InstallNote.start();
+				PointerSync.send();
+			}).catch(fail);
+		}
+		gate.addEventListener('click', start);
+		window.addEventListener('keydown', start);
+		// The text changes at the press. The release starts the engine, and
+		// the browser has no time to paint between the release and that
+		// busy start.
+		gate.addEventListener('pointerdown', showStarting);
+		gate.addEventListener('pointercancel', showReady);
+		gate.addEventListener('pointerleave', showReady);
+	}).catch(fail);
+}());
+		</script>
+	</body>
+</html>

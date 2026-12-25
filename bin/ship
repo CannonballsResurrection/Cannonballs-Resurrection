@@ -1,0 +1,27 @@
+#!/bin/bash
+# Ship a change set: build the web file, test it, push the private repo, and
+# publish to the public repo, the hosted page and the release download.
+#
+# Standing rule (2026-12-22): every change to the game goes to the released
+# page. Commit first, then run this. It stops before any push when the parse
+# check or the play test fails.
+#
+#   bin/ship            build, test, push, publish
+#   SKIP_TESTS=1 bin/ship   for a change that touches no game code (docs)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ -n "$(git status --porcelain --untracked-files=no | grep -v ' web/.godot/' || true)" ]; then
+    echo "!! uncommitted changes: commit first, so the public snapshot matches a commit"; exit 1
+fi
+godot --headless --path web --script tools/check_parse.gd 2>&1 | tail -1 | grep -q "parse OK" \
+    || { echo "!! parse check failed"; exit 1; }
+web/tools/package_web.sh | tail -1
+if [ "${SKIP_TESTS:-0}" != 1 ]; then
+    for mode in play twice; do
+        python3 web/tools/web_uitest.py --mode "$mode" | tail -1 | grep -q "PASS" \
+            || { echo "!! $mode test failed: nothing pushed"; exit 1; }
+    done
+fi
+git push -q origin main
+PUBLISH_YES=1 SKIP_BUILD=1 tools/publish-public.sh

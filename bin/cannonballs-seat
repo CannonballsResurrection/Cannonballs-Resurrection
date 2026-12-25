@@ -1,0 +1,741 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["websockets>=14"]
+# ///
+"""Hold a bot's seat in a Cannonballs! match from the command line.
+
+The server part serves the local build (dist/Cannonballs.html) as an
+installable page on 127.0.0.1, with the page argument `--seat`. A page that
+has that argument opens a WebSocket to this server (web/src/remote_seat.gd).
+The other commands talk to the server and play the cannon of one bot seat.
+
+    cannonballs-seat start                 start the server, print the page address
+    cannonballs-seat join [--name Crew]    take the first bot seat (now, and in each next match)
+    cannonballs-seat wait [--timeout 60]   block until the seat can fire, a person chats, or the match ends
+    cannonballs-seat state                 the island as a player sees it, from the seat
+    cannonballs-seat shoot --az 214 --elev 45 --power 0.4 [--weapon crater]
+    cannonballs-seat aim --az 214 --elev 45
+    cannonballs-seat profile --az 214      ground height along a bearing from the seat
+    cannonballs-seat terrain               the whole height grid as JSON (sea level is 0)
+    cannonballs-seat say "Nice shot"
+    cannonballs-seat leave                 give the seat back to its bot
+    cannonballs-seat stop
+
+What a player learns about the game (from the source, web/src):
+  - Azimuth: degrees, atan2(dx, dz). 0 points along +z, 90 along +x.
+  - Elevation: -30 (down) to 60 (up).
+  - Muzzle speed is (power + 0.5) * 100 units per second, power 0 to 1.
+  - Gravity is 32 units per second squared. The wind adds its x and z
+    values to the velocity of a shot each second.
+  - On its turn a seat has one shot. Off its turn it can use the defensive
+    items (molehill, tower, teleport, targetteleport).
+
+The server listens on the loopback address only. The control channel refuses
+a connection that has an Origin header, so no web page can drive the seat.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import math
+import os
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_PORT = int(os.environ.get("CANNONBALLS_SEAT_PORT", "5066"))
+CACHE_DIR = Path(os.environ.get("CANNONBALLS_SEAT_CACHE", Path.home() / "Library" / "Caches" / "cannonballs-seat"))
+
+WEAPONS = ["cannonball", "molehill", "crater", "tower", "supercrater", "xshot",
+           "bouncer", "dumbfire", "spikeroller", "tnt", "teleport", "targetteleport"]
+COSTS = [0, 20, 20, 200, 200, 300, 300, 400, 400, 500, 500, 800]      # types.gd WEAPON_COSTS
+OFFENSIVE = [True, False, True, False, True, True, True, True, True, True, False, False]
+TYPES = {".html": "text/html; charset=utf-8", ".json": "application/json",
+         ".webmanifest": "application/manifest+json", ".png": "image/png",
+         ".jpg": "image/jpeg", ".js": "text/javascript; charset=utf-8"}
+EVENT_LIMIT = 2000
+IMPACT_SECONDS = 90.0    # a bouncer or a roller can travel for a long time
+
+
+# --------------------------------------------------------------------------
+# The served site
+# --------------------------------------------------------------------------
+
+def build_site(html: Path, site: Path) -> None:
+    """Writes the folder of the page: the files of web/tools/make_site.py,
+    with a manifest that starts the installed app with the seat argument."""
+    done = subprocess.run([sys.executable, str(REPO_DIR / "web" / "tools" / "make_site.py"), str(html), str(site)],
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f"make_site.py failed: {done.stderr.strip() or done.stdout.strip()}")
+    path = site / "manifest.webmanifest"
+    manifest = json.loads(path.read_text())
+    manifest["name"] = "Cannonballs! Seat"
+    manifest["short_name"] = "Cannonballs! Seat"
+    manifest["start_url"] = "./#--seat"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(manifest, indent="\t") + "\n")
+    temp.replace(path)
+
+
+def clean_name(text: str) -> str:
+    """The name rule of remote_seat.gd _clean: printable ASCII, no backtick, 12 characters."""
+    kept = "".join(ch for ch in text if 32 <= ord(ch) < 127 and ch != "`")
+    return kept.strip()[:12] or "Crew"
+
+
+def site_is_old(html: Path, site: Path) -> bool:
+    page = site / "index.html"
+    return not page.exists() or page.stat().st_mtime < html.stat().st_mtime
+
+
+# --------------------------------------------------------------------------
+# Server
+# --------------------------------------------------------------------------
+
+class Hub:
+    def __init__(self, port: int, html: Path, site: Path):
+        self.port = port
+        self.html = html
+        self.site = site
+        self.game = None                  # the socket of the page
+        self.state: dict = {"mode": "offline"}
+        self.events: list[dict] = []      # each has "seq" and "clock"
+        self.seq = 0
+        self.claims: dict[str, dict] = {}   # name -> {"token", "seat"}, in join order
+        self.shot_id = 0
+        self.terrain: asyncio.Future | None = None
+        self.changed = asyncio.Condition()
+        self.stop = asyncio.Event()
+
+    # ---- the page ----
+
+    async def page(self, socket) -> None:
+        if self.game is not None:
+            await self.game.close()
+        self.game = socket
+        print("page: connected", flush=True)
+        try:
+            async for text in socket:
+                try:
+                    message = json.loads(text)
+                except ValueError:
+                    continue
+                kind = message.get("t")
+                if kind == "hello":
+                    for name, claim in self.claims.items():
+                        await self.to_page({"t": "claim", "seat": claim["seat"], "name": name, "keep": claim["keep"]})
+                elif kind == "state":
+                    async with self.changed:
+                        self.state = message
+                        self.changed.notify_all()
+                elif kind == "event":
+                    await self.record(message)
+                elif kind == "terrain" and self.terrain is not None and not self.terrain.done():
+                    self.terrain.set_result(message)
+        finally:
+            if self.game is socket:
+                self.game = None
+                async with self.changed:
+                    self.state = {"mode": "offline"}
+                    self.changed.notify_all()
+                print("page: gone", flush=True)
+
+    async def record(self, message: dict) -> None:
+        async with self.changed:
+            self.seq += 1
+            message = dict(message, seq=self.seq, clock=time.time())
+            self.events.append(message)
+            del self.events[:-EVENT_LIMIT]
+            if message.get("e") == "match" and message.get("mode") == "game":
+                self.state = dict(self.state, seats=message.get("seats", {}))
+            self.changed.notify_all()
+        print("event:", json.dumps({k: v for k, v in message.items() if k not in ("t", "clock")}), flush=True)
+
+    async def to_page(self, message: dict) -> bool:
+        if self.game is None:
+            return False
+        await self.game.send(json.dumps(message))
+        return True
+
+    # ---- views ----
+    # `name` is a claim name, or None for a caller with no seat.
+
+    def seat(self, name: str | None) -> int:
+        if name is None or self.state.get("mode") != "game":
+            return -1
+        return self.state.get("seats", {}).get(name, -1)
+
+    def me(self, name: str | None) -> dict | None:
+        seat = self.seat(name)
+        players = self.state.get("players", [])
+        return players[seat] if 0 <= seat < len(players) else None
+
+    def can_fire(self, name: str | None) -> bool:
+        me = self.me(name)
+        state = self.state
+        return bool(me and state["turn"] == me["seat"] and not state["waiting"] and not state["over"]
+                    and me["active"] and not me["dying"] and not me["fired"])
+
+    def since(self, seq: int) -> list[dict]:
+        return [e for e in self.events if e["seq"] > seq]
+
+    def person_spoke(self, name: str | None, seq: int) -> bool:
+        """A chat line from a person at the page (not from a held seat or a bot)."""
+        people = [p["name"] for p in self.state.get("players", []) if p["bot"] == 0]
+        for event in self.since(seq):
+            text = event.get("text", "") if event.get("e") == "chat" else ""
+            if name and text.startswith(name + ":"):
+                continue
+            if any(text.startswith(person + ":") for person in people):
+                return True
+        return False
+
+    def view(self, name: str | None, since: int | None = None) -> dict:
+        state = dict(self.state, seat=self.seat(name))
+        state.pop("seats", None)
+        return {"state": state, "can_fire": self.can_fire(name), "joined": name in self.claims, "name": name,
+                "page": self.game is not None, "seq": self.seq,
+                "events": self.since(since) if since is not None else []}
+
+    def caller(self, m: dict) -> tuple[str | None, str | None]:
+        """The claim of a command: its token, or the only claim when there is
+        one and the command has no token. Returns (name, error)."""
+        token = m.get("token")
+        if token:
+            for name, claim in self.claims.items():
+                if claim["token"] == token:
+                    return name, None
+            return None, "unknown token"
+        if len(self.claims) == 1:
+            return next(iter(self.claims)), None
+        return None, None
+
+    async def until(self, test, seconds: float) -> bool:
+        async with self.changed:
+            try:
+                await asyncio.wait_for(self.changed.wait_for(test), seconds)
+                return True
+            except TimeoutError:
+                return False
+
+    # ---- commands ----
+
+    async def command(self, m: dict) -> dict:
+        cmd = m.get("cmd")
+        if cmd == "stop":
+            self.stop.set()
+            return {"ok": True}
+        if cmd == "join":
+            return await self.join(m)
+        name, error = self.caller(m)
+        if error:
+            return {"ok": False, "why": error}
+        if cmd == "status":
+            return {"ok": True, **self.view(name, m.get("since"))}
+        if cmd == "claims":
+            return {"ok": True, "claims": {n: self.seat(n) for n in self.claims}}
+        if cmd == "terrain":
+            if self.state.get("mode") != "game":
+                return {"ok": False, "why": "no match is in progress"}
+            # Callers that ask while a request is out share its answer: the
+            # page sends one reply per request, and a second future would
+            # orphan the first caller.
+            if self.terrain is None or self.terrain.done():
+                self.terrain = asyncio.get_running_loop().create_future()
+                await self.to_page({"t": "terrain"})
+            try:
+                terrain = await asyncio.wait_for(asyncio.shield(self.terrain), 5.0)
+            except TimeoutError:
+                return {"ok": False, "why": "the page did not answer"}
+            return {"ok": True, "terrain": terrain, **self.view(name)}
+        if name is None:
+            return {"ok": False, "why": "give the token of a claim (--token)"}
+        if cmd == "leave":
+            del self.claims[name]
+            await self.to_page({"t": "release", "name": name})
+            await self.until(lambda: self.seat(name) < 0, 2.0)
+            return {"ok": True, **self.view(None)}
+        if cmd == "wait":
+            since = int(m.get("since", self.seq))
+            reason = "timeout"
+
+            def ready() -> bool:
+                nonlocal reason
+                if self.state.get("mode") == "game" and self.state.get("over"):
+                    reason = "over"
+                elif self.can_fire(name):
+                    reason = "turn"
+                elif self.person_spoke(name, since):
+                    reason = "chat"
+                else:
+                    return False
+                return True
+
+            await self.until(ready, float(m.get("timeout", 60)))
+            return {"ok": True, "reason": reason, **self.view(name, since)}
+        if cmd in ("say", "aim"):
+            if self.seat(name) < 0:
+                return {"ok": False, "why": "no seat is held"}
+            if cmd == "say":
+                await self.to_page({"t": "say", "name": name, "text": str(m.get("text", ""))})
+            else:
+                await self.to_page({"t": "aim", "name": name, "az": m["az"], "elev": m["elev"]})
+            return {"ok": True}
+        if cmd == "shoot":
+            return await self.shoot(name, m)
+        return {"ok": False, "why": f"unknown command: {cmd}"}
+
+    async def join(self, m: dict) -> dict:
+        name = clean_name(str(m.get("name") or "Crew"))
+        token = m.get("token")
+        claim = self.claims.get(name)
+        if claim is not None and token != claim["token"]:
+            return {"ok": False, "why": f"the name {name} is taken"}
+        if claim is None:
+            claim = {"token": token or secrets.token_urlsafe(12), "seat": -1, "keep": False}
+            self.claims[name] = claim
+        claim["seat"] = int(m.get("seat", -1))
+        claim["keep"] = bool(m.get("keep", False))
+        mark = self.seq
+        sent = await self.to_page({"t": "claim", "seat": claim["seat"], "name": name, "keep": claim["keep"]})
+        if sent and self.state.get("mode") == "game":
+            await self.until(lambda: self.seat(name) >= 0 or any(
+                e.get("e") == "refused" and e.get("what") == "claim" and e.get("name") == name
+                for e in self.since(mark)), 3.0)
+        return {"ok": True, "token": claim["token"], **self.view(name, mark)}
+
+    async def shoot(self, name: str, m: dict) -> dict:
+        if self.seat(name) < 0:
+            return {"ok": False, "why": "no seat is held"}
+        before = self.view(name)["state"]
+        self.shot_id += 1
+        shot = self.shot_id
+        mark = self.seq
+        seat = self.seat(name)
+        await self.to_page({"t": "shoot", "name": name, "id": shot, "az": m["az"], "elev": m["elev"],
+                            "power": m.get("power", 0.5), "weapon": m.get("weapon", 0)})
+
+        def answer() -> dict | None:
+            for event in self.since(mark):
+                if event.get("id") == shot and event.get("e") in ("fired", "refused"):
+                    return event
+            return None
+
+        if not await self.until(lambda: answer() is not None, 15.0):
+            return {"ok": False, "why": "the page did not answer in 15 s"}
+        fired = answer()
+        if fired["e"] == "refused":
+            return {"ok": False, "why": fired.get("why", "refused")}
+        impact = None
+        if not fired.get("instant"):
+            def landed() -> dict | None:
+                for event in self.since(fired["seq"]):
+                    if event.get("e") == "impact" and event.get("seat") == seat:
+                        return event
+                return None
+
+            await self.until(lambda: landed() is not None, float(m.get("timeout", IMPACT_SECONDS)))
+            impact = landed()
+        await asyncio.sleep(0.6)       # the kills and the chest of this shot, and a new state
+        return {"ok": True, "fired": fired, "impact": impact, "before": before, **self.view(name, mark)}
+
+    # ---- sockets and files ----
+
+    def file(self, path: str):
+        from websockets.datastructures import Headers
+        from websockets.http11 import Response
+
+        name = path.split("?", 1)[0].lstrip("/") or "index.html"
+        if name == "index.html" and self.html.exists() and site_is_old(self.html, self.site):
+            build_site(self.html, self.site)
+            print("site: rebuilt from a new build", flush=True)
+        target = self.site / name
+        if "/" in name or name.startswith(".") or not target.is_file():
+            return Response(404, "Not Found", Headers({"Content-Type": "text/plain", "Content-Length": "9"}), b"not found")
+        body = target.read_bytes()
+        headers = Headers({"Content-Type": TYPES.get(target.suffix, "application/octet-stream"),
+                           "Content-Length": str(len(body)), "Cache-Control": "no-cache"})
+        return Response(200, "OK", headers, body)
+
+    def request(self, connection, request):
+        from websockets.datastructures import Headers
+        from websockets.http11 import Response
+
+        def refuse(text: str):
+            body = text.encode()
+            return Response(403, "Forbidden", Headers({"Content-Type": "text/plain", "Content-Length": str(len(body))}), body)
+
+        path = request.path.split("?", 1)[0]
+        origin = request.headers.get("Origin")
+        if path == "/control":
+            # A browser always sends Origin with a WebSocket. This tool does not.
+            return refuse("control is for the command line") if origin is not None else None
+        if path == "/seat":
+            permitted = (None, f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}")
+            return None if origin in permitted else refuse("this page is not served from here")
+        return self.file(request.path)
+
+    async def handler(self, socket) -> None:
+        from websockets.exceptions import ConnectionClosed
+
+        path = socket.request.path.split("?", 1)[0]
+        if path == "/seat":
+            await self.page(socket)
+            return
+        try:
+            message = json.loads(await socket.recv())
+            reply = await self.command(message)
+        except Exception as err:  # noqa: BLE001 - the caller gets the fault as text
+            reply = {"ok": False, "why": f"{type(err).__name__}: {err}"}
+        with contextlib.suppress(ConnectionClosed):   # the caller gave up (a timeout, a closed pipe)
+            await socket.send(json.dumps(reply))
+
+
+async def serve(port: int, html: Path) -> int:
+    from websockets.asyncio.server import serve as ws_serve
+
+    if not html.exists():
+        print(f"no build at {html}. Run web/tools/package_web.sh first.", file=sys.stderr)
+        return 1
+    site = CACHE_DIR / f"site-{port}"
+    if site_is_old(html, site):
+        build_site(html, site)
+    hub = Hub(port, html, site)
+    async with ws_serve(hub.handler, "127.0.0.1", port, process_request=hub.request, max_size=4 << 20):
+        print(f"serving {html} at http://127.0.0.1:{port}/#--seat", flush=True)
+        await hub.stop.wait()
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Client
+# --------------------------------------------------------------------------
+
+def call(port: int, message: dict, seconds: float = 10.0) -> dict:
+    from websockets.sync.client import connect
+
+    with connect(f"ws://127.0.0.1:{port}/control", open_timeout=3, max_size=4 << 20) as socket:
+        socket.send(json.dumps(message))
+        return json.loads(socket.recv(timeout=seconds))
+
+
+def running(port: int) -> bool:
+    try:
+        return bool(call(port, {"cmd": "status"}, 3).get("ok"))
+    except Exception:  # noqa: BLE001 - any fault means that no server answers
+        return False
+
+
+def bearing(a: list, b: list) -> tuple[float, float, float]:
+    """Azimuth in degrees, ground distance and height difference from a to b."""
+    dx, dz = b[0] - a[0], b[2] - a[2]
+    return math.degrees(math.atan2(dx, dz)) % 360.0, math.hypot(dx, dz), b[1] - a[1]
+
+
+def turn(delta: float) -> float:
+    return (delta + 180.0) % 360.0 - 180.0
+
+
+def event_line(event: dict, names: dict[int, str]) -> str | None:
+    def who(seat) -> str:
+        return names.get(seat, f"seat {seat}")
+
+    kind = event.get("e")
+    if kind == "chat":
+        return f"chat  {event.get('text', '')}"
+    if kind == "turn":
+        return f"turn  {who(event.get('seat'))}"
+    if kind == "impact":
+        x, y, z = event["at"]
+        return (f"shot  {who(event.get('seat'))}: {WEAPONS[event.get('weapon', 0)]} ended at "
+                f"({x:.0f}, {y:.0f}, {z:.0f}){' and hit something' if event.get('hit') else ''}")
+    if kind == "kill":
+        tail = ", and is out of the match" if event.get("out") else ""
+        by = f" by {who(event['by'])}" if event.get("by", -1) >= 0 else ""
+        return f"kill  {who(event.get('seat'))} {event.get('kind')}{by}{tail}"
+    if kind == "chest":
+        gain = f"{event.get('amount')} gold" if event.get("kind") == "gold" else "a cursed teleport"
+        return f"chest {who(event.get('seat'))} gets {gain}"
+    if kind == "tower":
+        x, y, z = event["at"]
+        return (f"tower {who(event.get('seat'))} raised land 40 high, radius {event.get('radius', 30)}, "
+                f"at ({x:.0f}, {y:.0f}, {z:.0f})")
+    if kind == "over":
+        return f"over  the winner is {who(event.get('winner'))}"
+    if kind == "match":
+        return f"match {event.get('mode')}"
+    if kind in ("claimed", "released", "refused"):
+        return f"seat  {kind}" + (f": {event['why']}" if event.get("why") else "")
+    return None
+
+
+def show(reply: dict, events: bool = True) -> None:
+    state = reply.get("state", {})
+    mode = state.get("mode")
+    if not reply.get("page"):
+        print("page: not connected. Open the page address of `cannonballs-seat start`.")
+    elif mode == "menu":
+        print(f"page: in the menus ({state.get('screen', '?')}). "
+              + ("The seat is asked for: it starts with the next match." if reply.get("joined") else "No seat is asked for."))
+    elif mode == "game":
+        players = state["players"]
+        names = {p["seat"]: p["name"] for p in players}
+        seat = state.get("seat", -1)
+        me = players[seat] if 0 <= seat < len(players) else None
+        wind = state["wind"]
+        push = math.hypot(wind["x"], wind["z"])
+        print(f"match: {state['map']}, {state['size']:.0f} units wide, time {state['time']:.0f} s. "
+              f"wind {wind['mph']:.0f} mph toward az {wind['dir']:.0f} (x {wind['x']:+.1f}, z {wind['z']:+.1f}: {push:.1f} units/s^2)")
+        if state["over"]:
+            print(f"turn: the match is over. Winner: {names.get(state['winner'], 'nobody')}")
+        else:
+            note = " (shot in flight or turn about to pass)" if state["waiting"] else ""
+            print(f"turn: seat {state['turn']} {names.get(state['turn'])}{note}"
+                  + (". You can fire." if reply.get("can_fire") else ""))
+        if me is None:
+            print("seat: none held" + (" (asked for)" if reply.get("joined") else ""))
+        for p in players:
+            mark = "*" if p["seat"] == seat else " "
+            life = "out" if not p["active"] else ("respawning" if p["dying"] else "alive")
+            kind = "person" if p["bot"] == 0 else ("held" if p["remote"] else "bot")
+            x, y, z = p["at"]
+            line = (f" {mark}{p['seat']} {p['name']:<12} {kind:<6} {life:<10} at ({x:6.1f}, {y:5.1f}, {z:6.1f}) "
+                    f"gold {p['cash']:<5} lives {p['lives']} kills {p['kills']}")
+            if me is not None and p is not me and p["active"]:
+                az, dist, dy = bearing(me["at"], p["at"])
+                line += f"  | from you: az {az:6.2f} dist {dist:6.1f} dy {dy:+.1f}"
+            elif p is me:
+                line += f"  | barrel az {p['az']:.2f} elev {p['elev']:.1f}"
+            print(line)
+        if me is not None:
+            if state["chests"]:
+                parts = []
+                for chest in state["chests"]:
+                    az, dist, dy = bearing(me["at"], chest)
+                    parts.append(f"az {az:.1f} dist {dist:.0f} dy {dy:+.0f}")
+                print("chests: " + " ; ".join(parts))
+            barrels = [p for p in state["props"] if p["explosive"]]
+            if barrels:
+                parts = []
+                for prop in barrels:
+                    az, dist, _ = bearing(me["at"], prop["at"])
+                    parts.append(f"{prop['name']} az {az:.1f} dist {dist:.0f}")
+                print("explosive props: " + " ; ".join(parts))
+            can = [f"{WEAPONS[i]} {COSTS[i]}" for i in range(len(WEAPONS)) if COSTS[i] <= me["cash"]]
+            print("weapons in budget: " + ", ".join(can))
+        if events:
+            for event in reply.get("events", []):
+                line = event_line(event, names)
+                if line:
+                    print(f"  [{event['seq']}] {line}")
+    else:
+        print("page: connected, no state yet")
+    print(f"seq {reply.get('seq', 0)}")
+
+
+def show_shot(reply: dict) -> None:
+    fired, impact = reply["fired"], reply.get("impact")
+    before = reply["before"]
+    me = before["players"][fired["seat"]]
+    print(f"fired {WEAPONS[fired['weapon']]}: az {fired['az']:.2f} elev {fired['elev']:.1f} power {fired['power']:.3f}"
+          + ("" if fired["on_turn"] else " (off turn)"))
+    if fired.get("instant"):
+        print("no shot: the item acted at the cannon")
+    elif impact is None:
+        print("the shot did not end in the wait time")
+    else:
+        x, y, z = impact["at"]
+        az, dist, _ = bearing(me["at"], impact["at"])
+        print(f"ended at ({x:.1f}, {y:.1f}, {z:.1f}): az {az:.2f} dist {dist:.1f} from the cannon"
+              + (", and hit something" if impact.get("hit") else ""))
+        for p in before["players"]:
+            if p["seat"] == me["seat"] or not p["active"]:
+                continue
+            t_az, t_dist, _ = bearing(me["at"], p["at"])
+            miss = math.dist(impact["at"][::2], p["at"][::2])
+            print(f"  vs {p['name']}: miss {miss:.1f}. range {dist - t_dist:+.1f} "
+                  f"({'long' if dist > t_dist else 'short'}), az {turn(az - t_az):+.2f} deg")
+    print()
+    show(reply)
+
+
+def profile(reply: dict, az: float, reach: float, step: float) -> None:
+    terrain = reply["terrain"]
+    grid, scale, heights = terrain["grid"], terrain["scale"], terrain["heights"]
+    state = reply["state"]
+    seat = state.get("seat", -1)
+    if seat < 0:
+        print("no seat is held")
+        return
+    me = state["players"][seat]["at"]
+
+    def height(x: float, z: float) -> float:          # terrain.gd height()
+        fx, fz = x / scale, z / scale
+        if fx < 0 or fz < 0 or fx > grid - 1 or fz > grid - 1:
+            return -4.0
+        x0, z0 = min(int(fx), grid - 2), min(int(fz), grid - 2)
+        tx, tz = fx - x0, fz - z0
+        h = heights
+        return ((h[z0 * grid + x0] * (1 - tx) + h[z0 * grid + x0 + 1] * tx) * (1 - tz)
+                + (h[(z0 + 1) * grid + x0] * (1 - tx) + h[(z0 + 1) * grid + x0 + 1] * tx) * tz)
+
+    print(f"ground along az {az:.1f} from ({me[0]:.0f}, {me[1]:.0f}, {me[2]:.0f}). Water is at 0.")
+    d = 0.0
+    cells = []
+    while d <= reach:
+        x = me[0] + math.sin(math.radians(az)) * d
+        z = me[2] + math.cos(math.radians(az)) * d
+        cells.append(f"{d:.0f}:{height(x, z):.0f}")
+        d += step
+    print("  dist:height  " + "  ".join(cells))
+
+
+def weapon_index(text: str) -> int:
+    text = text.lower().replace("-", "").replace(" ", "")
+    if text.isdigit() and int(text) < len(WEAPONS):
+        return int(text)
+    matches = [i for i, name in enumerate(WEAPONS) if name.startswith(text)]
+    if text in WEAPONS:
+        return WEAPONS.index(text)
+    if len(matches) != 1:
+        raise SystemExit(f"weapon '{text}': one of {', '.join(WEAPONS)}")
+    return matches[0]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--json", action="store_true", help="print the reply of the server as JSON")
+    ap.add_argument("--token", default=os.environ.get("CANNONBALLS_SEAT_TOKEN"),
+                    help="the token of your claim (from join). Needed when the server holds more than one claim")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("serve", "start"):
+        p = sub.add_parser(name)
+        p.add_argument("--html", default=str(REPO_DIR / "dist" / "Cannonballs.html"))
+    sub.add_parser("stop")
+    for name in ("status", "state"):
+        p = sub.add_parser(name)
+        p.add_argument("--since", type=int, help="also print the events after this sequence number")
+    p = sub.add_parser("join")
+    p.add_argument("--name", default="Crew", help="the name at the cannon: 12 characters, plain ASCII")
+    p.add_argument("--seat", type=int, default=-1, help="the seat number. Default: the first free bot seat")
+    p.add_argument("--keep-name", action="store_true",
+                   help="the cannon keeps the name that the game gave it. --name then only identifies the claim")
+    sub.add_parser("leave")
+    sub.add_parser("claims")
+    p = sub.add_parser("wait")
+    p.add_argument("--timeout", type=float, default=60)
+    p.add_argument("--since", type=int, help="count chat lines and print events after this sequence number")
+    for name in ("shoot", "aim"):
+        p = sub.add_parser(name)
+        p.add_argument("--az", type=float, required=True)
+        p.add_argument("--elev", type=float, required=True)
+        if name == "shoot":
+            p.add_argument("--power", type=float, default=0.5)
+            p.add_argument("--weapon", default="cannonball")
+    sub.add_parser("terrain", help="the height grid as JSON: grid, scale, heights (row z, column x)")
+    p = sub.add_parser("profile")
+    p.add_argument("--az", type=float, required=True)
+    p.add_argument("--reach", type=float, default=400)
+    p.add_argument("--step", type=float, default=20)
+    p = sub.add_parser("say")
+    p.add_argument("text")
+    opts = ap.parse_args()
+    port = opts.port
+    address = f"http://127.0.0.1:{port}/#--seat"
+
+    if opts.cmd == "serve":
+        try:
+            return asyncio.run(serve(port, Path(opts.html).resolve()))
+        except KeyboardInterrupt:
+            return 0
+    if opts.cmd == "start":
+        if running(port):
+            print(f"the server already runs. Page: {address}")
+            return 0
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        log = CACHE_DIR / f"server-{port}.log"
+        with log.open("w") as out:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--port", str(port), "serve", "--html", opts.html],
+                             stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(50):
+            time.sleep(0.2)
+            if running(port):
+                print(f"server started (log: {log}). Page: {address}")
+                return 0
+        print(f"the server did not start. Log:\n{log.read_text()[-2000:]}", file=sys.stderr)
+        return 1
+
+    if not running(port):
+        print(f"no server on port {port}. Run: cannonballs-seat start", file=sys.stderr)
+        return 1
+    if opts.cmd == "stop":
+        call(port, {"cmd": "stop"})
+        print("server stopped")
+        return 0
+
+    seconds = 10.0
+    if opts.cmd in ("status", "state"):
+        message = {"cmd": "status", "since": getattr(opts, "since", None)}
+    elif opts.cmd == "join":
+        message = {"cmd": "join", "name": opts.name, "seat": opts.seat, "keep": opts.keep_name}
+    elif opts.cmd == "leave":
+        message = {"cmd": "leave"}
+    elif opts.cmd == "claims":
+        message = {"cmd": "claims"}
+    elif opts.cmd == "wait":
+        message = {"cmd": "wait", "timeout": opts.timeout}
+        if opts.since is not None:
+            message["since"] = opts.since
+        seconds = opts.timeout + 10
+    elif opts.cmd == "shoot":
+        index = weapon_index(opts.weapon)
+        message = {"cmd": "shoot", "az": opts.az, "elev": opts.elev, "power": opts.power, "weapon": index}
+        seconds = IMPACT_SECONDS + 30
+    elif opts.cmd == "aim":
+        message = {"cmd": "aim", "az": opts.az, "elev": opts.elev}
+    elif opts.cmd in ("profile", "terrain"):
+        message = {"cmd": "terrain"}
+    else:
+        message = {"cmd": "say", "text": opts.text}
+
+    if opts.token:
+        message["token"] = opts.token
+    reply = call(port, message, seconds)
+    if opts.json:
+        print(json.dumps(reply))
+        return 0 if reply.get("ok") else 1
+    if not reply.get("ok"):
+        print(f"refused: {reply.get('why')}")
+        return 1
+    if opts.cmd == "shoot":
+        show_shot(reply)
+    elif opts.cmd == "profile":
+        profile(reply, opts.az, opts.reach, opts.step)
+    elif opts.cmd == "terrain":
+        print(json.dumps(reply["terrain"]))
+    elif opts.cmd == "wait":
+        print(f"wake: {reply['reason']}")
+        show(reply)
+    elif opts.cmd in ("say", "aim"):
+        print("sent")
+    elif opts.cmd == "claims":
+        for name, seat in reply["claims"].items():
+            print(f"{name}: seat {seat}")
+    elif opts.cmd == "join":
+        print(f"token: {reply['token']}")
+        show(reply)
+    else:
+        show(reply)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
